@@ -11,7 +11,8 @@ struct Sample {
     i16 score;      // search score in centipawns for the side to move
     u8 result;      // game result for the side to move: 0 loss, 1 draw, 2 win
     u8 stm;
-    u8 pad[4];
+    u16 move;       // the move that was played, or 0 if not recorded
+    u8 pad[2];
 };
 static_assert(sizeof(Sample) == 32);
 

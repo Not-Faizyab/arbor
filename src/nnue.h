@@ -85,4 +85,10 @@ bool save(const Network& net, const std::string& path);
 bool read(Network& net, const std::string& path);
 int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache);
 
+// The first layer's output for this position, side to move first: 2 * HIDDEN numbers from 0 to QACT.
+void activations(const Position& pos, Accumulator* stack, int ply, Cache& cache, u8* out);
+// One small integer layer on top of that: 16 sums.
+void dense_sums(const u8* in, const i8 (*weights)[L1 * 4], i32* out);
+u64 fingerprint();  // identifies the first layer, which other networks may be built on
+
 }  // namespace nnue

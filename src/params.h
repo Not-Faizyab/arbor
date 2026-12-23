@@ -52,7 +52,11 @@
     X(aspiration, 14, 5, 40)              \
     X(corr_pawn, 64, 0, 160)              /* correction weights, in 1/1024 */ \
     X(corr_piece, 64, 0, 160)             \
-    X(corr_cont, 64, 0, 160)
+    X(corr_cont, 64, 0, 160)              \
+    X(policy_depth, 4, 1, 8)              /* where the move predictor is worth its time */ \
+    X(policy_order, 7000, 0, 16000)       /* weight in move ordering, per unit of log probability */ \
+    X(policy_reduce, 450, 0, 900)         /* depth given or taken, in 1/1024 ply per unit */ \
+    X(policy_centre, 700, -1500, 2500)    /* log probability, in 1/1000, that changes nothing */
 
 struct SearchParams {
 #define X(name, value, low, high) int name = value;

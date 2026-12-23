@@ -10,13 +10,14 @@
 
 namespace {
 
-Sample pack(const Position& pos, int score) {
+Sample pack(const Position& pos, int score, Move move) {
     Sample s{};
     s.occ = pos.occ();
     int i = 0;
     for (u64 b = s.occ; b; i++) s.pieces[i / 2] |= u8(pos.board[pop_lsb(b)] << (4 * (i & 1)));
     s.score = i16(score);
     s.stm = u8(pos.stm());
+    s.move = move.v;
     return s;
 }
 
@@ -99,7 +100,7 @@ int generate_data(const GenOptions& opt) {
                     break;
                 }
                 // The network only has to judge quiet positions; captures and checks are left to the search.
-                if (!pos.in_check() && !pos.is_noisy(r.best)) game.push_back(pack(pos, r.score));
+                if (!pos.in_check() && !pos.is_noisy(r.best)) game.push_back(pack(pos, r.score, r.best));
                 pos.make(r.best);
                 keys.push_back(pos.key);
             }

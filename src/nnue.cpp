@@ -129,6 +129,8 @@ void squash(const i16* v, u8* out) {
 #endif
 }
 
+}  // namespace
+
 // The first small layer: 2 * HIDDEN bytes in, L1 sums out. Groups of four zero inputs are skipped.
 void dense_sums(const u8* in, const i8 (*w)[L1 * 4], i32* out) {
     const i32* groups = (const i32*)in;
@@ -181,8 +183,6 @@ void dense_sums(const u8* in, const i8 (*w)[L1 * 4], i32* out) {
 #endif
 }
 
-}  // namespace
-
 bool available() { return loaded; }
 
 void init() {
@@ -222,7 +222,7 @@ bool load(const std::string& path) {
     return true;
 }
 
-int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
+static void update(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
     for (Color side : {WHITE, BLACK}) {
         const View view(side, pos.king(side));
         int i = ply;
@@ -237,13 +237,27 @@ int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
         }
         stack[ply].ready[side] = true;
     }
+}
+
+void activations(const Position& pos, Accumulator* stack, int ply, Cache& cache, u8* out) {
+    update(pos, stack, ply, cache);
+    squash(stack[ply].v[pos.stm()], out);
+    squash(stack[ply].v[~pos.stm()], out + HIDDEN);
+}
+
+u64 fingerprint() {
+    u64 h = 0;
+    const u64* w = (const u64*)net.feature;
+    for (size_t i = 0; i < sizeof net.feature / 8; i++) h = (h ^ w[i]) * 0x100000001B3ull;
+    return h;
+}
+
+int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
     const int b = output_bucket(popcount(pos.occ()));
-    const Color us = pos.stm();
     alignas(64) u8 in[2 * HIDDEN];
     alignas(64) i32 sums[L1];
     alignas(64) float z1[L1], a1[2 * L1], z2[L2];
-    squash(stack[ply].v[us], in);
-    squash(stack[ply].v[~us], in + HIDDEN);
+    activations(pos, stack, ply, cache, in);
     dense_sums(in, net.dense1[b], sums);
     for (int i = 0; i < L1; i++) z1[i] = float(sums[i]) * (1.0f / (QACT * QB)) + net.bias1[b][i];
     for (int i = 0; i < L1; i++) {

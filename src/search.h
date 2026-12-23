@@ -7,6 +7,7 @@
 
 #include "nnue.h"
 #include "params.h"
+#include "policy.h"
 #include "position.h"
 #include "tt.h"
 

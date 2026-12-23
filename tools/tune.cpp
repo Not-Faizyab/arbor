@@ -3,7 +3,7 @@
 // Each step moves every parameter a little in a random direction, plays a pair of games between that version and
 // its mirror image, and shifts all parameters towards the winner. No single step means much; the drift does.
 //
-// usage: tune out=data/tune.txt [net=nets/arbor.net] [pairs=20000] [nodes=5000] [threads=4] [seed=1] [rate=0.0025] [resume=1]
+// usage: tune out=data/tune.txt [net=nets/arbor.net] [policy=nets/arbor.policy] [pairs=20000] [nodes=5000] [threads=4] [seed=1] [rate=0.0025] [resume=1]
 // Must be built with -DARBOR_TUNE.
 #include <algorithm>
 #include <atomic>
@@ -31,6 +31,8 @@ static std::vector<Knob> knobs() {
 #define X(name, start, low, high) k.push_back({#name, &SearchParams::name, double(start), double(low), double(high), std::max(1.0, (high - (low)) / 20.0)});
     ARBOR_PARAMS(X)
 #undef X
+    // Games here are played at equal nodes, which cannot see that using the predictor more often costs time.
+    for (Knob& x : k) if (std::string(x.name) == "policy_depth") x.step = 0;
     return k;
 }
 
@@ -71,7 +73,7 @@ static int play(Player& white, Player& black, Position pos, std::vector<u64> key
 }
 
 int main(int argc, char** argv) {
-    std::map<std::string, std::string> args = {{"out", ""}, {"net", "nets/arbor.net"}, {"pairs", "20000"}, {"nodes", "5000"}, {"threads", "4"}, {"seed", "1"}, {"rate", "0.0025"}, {"resume", "0"}};
+    std::map<std::string, std::string> args = {{"out", ""}, {"net", "nets/arbor.net"}, {"policy", "nets/arbor.policy"}, {"pairs", "20000"}, {"nodes", "5000"}, {"threads", "4"}, {"seed", "1"}, {"rate", "0.0025"}, {"resume", "0"}};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -82,6 +84,7 @@ int main(int argc, char** argv) {
     init_bitboards();
     init_eval();
     if (!nnue::load(args["net"])) return fprintf(stderr, "cannot load %s\n", args["net"].c_str()), 1;
+    if (!policy::load(args["policy"])) return fprintf(stderr, "cannot load %s\n", args["policy"].c_str()), 1;
     const int total = std::stoi(args["pairs"]), threads = std::stoi(args["threads"]);
     const u64 nodes = std::stoull(args["nodes"]);
     const double rate = std::stod(args["rate"]);
@@ -161,5 +164,5 @@ int main(int argc, char** argv) {
     for (int i = 0; i < threads; i++) pool.emplace_back(run, i);
     for (auto& t : pool) t.join();
     const std::vector<Knob> before = knobs();
-    for (size_t i = 0; i < k.size(); i++) printf("%-18s %6.0f -> %6.0f  (%+.1f steps)\n", k[i].name, before[i].value, k[i].value, (k[i].value - before[i].value) / k[i].step);
+    for (size_t i = 0; i < k.size(); i++) printf("%-18s %6.0f -> %6.0f  (%+.1f steps)\n", k[i].name, before[i].value, k[i].value, k[i].step ? (k[i].value - before[i].value) / k[i].step : 0.0);
 }

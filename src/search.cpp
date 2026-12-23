@@ -37,10 +37,14 @@ void Shared::begin(const Limits& l, Color stm, int overhead_ms) {
 
 // Hands out moves in the order they should be tried, generating them only when needed.
 class MovePicker {
+    static constexpr float CLAMP = 4;
     enum Stage { HASH, GEN_NOISY, GOOD_NOISY, KILLER, GEN_QUIET, QUIETS, BAD_NOISY, DONE, HASH_EVASION, GEN_ALL, ALL_MOVES };
-    const Worker& w;
+    Worker& w;
     const Position& pos;
     const Stack* ss;
+    int policy_ply = -1;   // where to ask the move predictor, if at all
+    float likely[256];     // its opinion of each quiet move
+    float current = 0;     // and of the move last handed out
     Move hash, killer{};
     int stage = HASH, at = 0, threshold;
     bool noisy_only;
@@ -59,19 +63,21 @@ class MovePicker {
             if (score[i] > score[best]) best = i;
         std::swap(list.moves[at], list.moves[best]);
         std::swap(score[at], score[best]);
+        if (policy_ply >= 0) std::swap(likely[at], likely[best]);
         return list.moves[at++];
     }
 
 public:
     // Main search: everything. Captures losing more than a history-dependent margin come last.
-    MovePicker(const Worker& w_, const Position& p, const Stack* s, Move hash_)
+    MovePicker(Worker& w_, const Position& p, const Stack* s, Move hash_, int depth, int ply)
         : w(w_), pos(p), ss(s), hash(hash_), threshold(0), noisy_only(false) {
         if (!pos.is_legal(hash)) hash = NULL_MOVE, stage = GEN_NOISY;
         killer = ss->killer;
         if (killer == hash || !pos.is_legal(killer) || pos.is_noisy(killer)) killer = NULL_MOVE;
+        if (policy::available() && depth >= w.prm.policy_depth && !pos.in_check()) policy_ply = ply;
     }
     // Quiescence and probcut: only noisy moves winning at least `threshold`, or all moves when evading check.
-    MovePicker(const Worker& w_, const Position& p, const Stack* s, Move hash_, int threshold_, bool evading)
+    MovePicker(Worker& w_, const Position& p, const Stack* s, Move hash_, int threshold_, bool evading)
         : w(w_), pos(p), ss(s), hash(hash_), threshold(threshold_), noisy_only(!evading) {
         if (evading) stage = GEN_ALL;
         if (!pos.is_legal(hash) || (!evading && (!pos.is_noisy(hash) || !pos.see_ge(hash, threshold)))) hash = NULL_MOVE;
@@ -79,7 +85,11 @@ public:
         else if (!evading) stage = GEN_NOISY;
     }
 
+    // How much likelier than chance the predictor thinks the last move is, in units of log probability.
+    float opinion() const { return current; }
+
     Move next(bool skip_quiets) {
+        current = 0;
         switch (stage) {
             case HASH:
                 stage = GEN_NOISY;
@@ -115,13 +125,22 @@ public:
                         Move m = list.moves[i];
                         score[i] = m.is_promo() ? -60000 : w.quiet_history(pos, ss, m);
                     }
+                    if (policy_ply >= 0) {
+                        policy::score(pos, w.acc, policy_ply, w.cache, list, likely);
+                        for (int i = 0; i < list.size; i++) {
+                            likely[i] = std::clamp(likely[i], -CLAMP, CLAMP);
+                            score[i] += int(likely[i] * float(w.prm.policy_order));
+                        }
+                    }
                 }
                 stage = QUIETS;
                 [[fallthrough]];
             case QUIETS:
                 while (!skip_quiets && at < list.size) {
                     Move m = best_next();
-                    if (m != hash && m != killer) return m;
+                    if (m == hash || m == killer) continue;
+                    if (policy_ply >= 0) current = likely[at - 1];
+                    return m;
                 }
                 stage = BAD_NOISY;
                 [[fallthrough]];
@@ -457,13 +476,14 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     bool skip_quiets = false;
     const bool hash_noisy = hit.move && pos.is_legal(hit.move) && pos.is_noisy(hit.move);
 
-    MovePicker picker(*this, pos, ss, hit.move);
+    MovePicker picker(*this, pos, ss, hit.move, depth, ply);
     while (Move m = picker.next(skip_quiets)) {
         if (m == excluded) continue;
         tried++;
         const bool noisy = pos.is_noisy(m);
         const int history = noisy ? noisy_hist[pos.moved(m)][m.to()][pos.captured(m)] : quiet_history(pos, ss, m);
-        const int base_r = reductions[noisy][std::min(depth, 63)][std::min(tried, 63)];
+        int base_r = reductions[noisy][std::min(depth, 63)][std::min(tried, 63)];
+        if (const float o = picker.opinion(); o != 0) base_r -= int((o + float(prm.policy_centre) / 1000) * float(prm.policy_reduce));
 
         if (!root && best > -MATE_BOUND && pos.has_non_pawns(pos.stm())) {
             const int reduced = std::max(0, depth - base_r / 1024 + history / prm.prune_hist_div);

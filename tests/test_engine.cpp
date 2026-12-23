@@ -4,14 +4,16 @@
 
 #include "../src/eval.h"
 #include "../src/fortress.h"
+#include "../src/policy.h"
 #include "../src/search.h"
+#include <cmath>
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
-static void write_random_net(const char* path) {
+static void write_random_net(const char* path, u64 seed = 3) {
     using namespace nnue;
-    Rng rng(3);
+    Rng rng(seed);
     auto net = std::make_unique<Network>();
     for (auto& row : net->feature) for (i16& x : row) x = i16(rng.below(121) - 60);
     for (i16& x : net->feature_bias) x = i16(rng.below(200));
@@ -64,6 +66,58 @@ static void network_updates() {
     }
     printf("network updates: %d positions compared (%d promotions, %d castlings, %d en passant)\n", compared, promotions, castles, en_passants);
     CHECK(promotions && castles && en_passants, "special moves were not covered");
+}
+
+// The move predictor must give proper probabilities, the same ones however the first layer was reached, and must
+// refuse to work on top of a network it was not made for.
+static void move_predictor() {
+    Rng rng(9);
+    auto net = std::make_unique<policy::Network>();
+    for (auto& a : net->dense) for (auto& b : a) for (i8& x : b) x = i8(rng.below(41) - 20);
+    auto fill = [&](float* x, size_t n) { for (size_t i = 0; i < n; i++) x[i] = float(rng.below(2001)) / 10000 - 0.1f; };
+    fill(net->bias, policy::WIDTH);
+    fill(&net->to[0][0][0], 6 * 64 * policy::WIDTH);
+    fill(&net->from[0][0][0], 6 * 64 * policy::WIDTH);
+    fill(&net->to_bias[0][0], 6 * 64);
+    fill(&net->from_bias[0][0], 6 * 64);
+    fill(&net->effect[0][0], 6 * policy::EFFECTS);
+    const char* path = "build/random_test.policy";
+    CHECK(policy::save(*net, path) && policy::load(path), "cannot save and load a move predictor");
+
+    std::unique_ptr<nnue::Accumulator[]> stack(new nnue::Accumulator[MAX_PLY + 1]), fresh(new nnue::Accumulator[1]);
+    auto cache = std::make_unique<nnue::Cache>(), empty = std::make_unique<nnue::Cache>();
+    cache->clear();
+    int compared = 0;
+    for (int g = 0; g < 60; g++) {
+        Position pos = *Position::from_fen(Position::START_FEN);
+        stack[0].ready[0] = stack[0].ready[1] = false;
+        stack[0].dirty = Dirty{};
+        for (int ply = 0; ply < MAX_PLY - 1; ply++) {
+            MoveList all, quiet;
+            generate<ALL>(pos, all);
+            generate<QUIET>(pos, quiet);
+            if (!all.size) break;
+            if (quiet.size && rng.below(2)) {
+                float a[256], b[256];
+                empty->clear();
+                fresh[0].ready[0] = fresh[0].ready[1] = false;
+                fresh[0].dirty = Dirty{};
+                policy::score(pos, stack.get(), ply, *cache, quiet, a);
+                policy::score(pos, fresh.get(), 0, *empty, quiet, b);
+                double sum = 0;
+                bool same = true;
+                for (int i = 0; i < quiet.size; i++) sum += std::exp(a[i]) / quiet.size, same &= a[i] == b[i];
+                CHECK(same, "predictions depend on the path to %s", pos.fen().c_str());
+                CHECK(std::fabs(sum - 1) < 1e-3, "probabilities add up to %f in %s", sum, pos.fen().c_str());
+                compared++;
+            }
+            stack[ply + 1].ready[0] = stack[ply + 1].ready[1] = false;
+            pos.make(all.moves[rng.below(all.size)], stack[ply + 1].dirty);
+        }
+    }
+    printf("move predictor: %d positions compared\n", compared);
+    write_random_net("build/random_other.net", 4);
+    CHECK(nnue::load("build/random_other.net") && !policy::load(path), "accepted a predictor made for another network");
 }
 
 // The evaluation must not depend on which colour a side has.
@@ -179,6 +233,7 @@ int main() {
     CHECK(nnue::load(path), "cannot load the test network");
     network_updates();
     colour_symmetry();
+    move_predictor();
     puts(failures ? "FAILED" : "all engine tests passed");
     return failures != 0;
 }

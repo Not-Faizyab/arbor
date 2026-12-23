@@ -188,6 +188,7 @@ void decode_chunk(const Bytes& chunk, Rng& rng, double keep, Shards& shards, std
                 for (u64 b = s.occ; b; n++) s.pieces[n / 2] |= u8(pos.board[pop_lsb(b)] << (4 * (n & 1)));
                 s.score = i16(score);
                 s.stm = u8(pos.stm());
+                s.move = m.v;
                 s.result = u8(result + 1);
                 st.results[s.result]++;
                 size_t to = size_t(rng.below(int(buffers.size())));

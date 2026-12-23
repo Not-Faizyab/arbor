@@ -40,6 +40,11 @@ The aim is to keep beating Stockfish while shrinking its handicap.
 - **Network** (`nnue`): 768 inputs per side, mirrored by king side, 256 hidden units per side, then small layers of 16
   and 32 chosen by piece count. The first layer is updated move by move instead of recomputed. Building with
   `EXTRA="-DARBOR_HIDDEN=768 -DARBOR_REGIONS=4"` gives a wider network with separate weights by king position.
+- **Move predictor** (`policy`, `tools/train_policy.cpp`): guesses the best quiet move from the evaluation network's
+  own first layer, so it costs little. It orders moves, and spends search depth by -log(probability) as in
+  [Enhanced Realization Probability Search](https://dke.maastrichtuniversity.nl/m.winands/documents/ERPS.pdf)
+  (Winands and Bjornsson). [Giraffe](https://arxiv.org/abs/1509.01549) (Lai) used a separate network for the same purpose.
+  On the wide network it gained 29 +- 19 Elo over 600 games at 1 second + 0.01.
 - **Tuning** (`params.h`, `tools/tune.cpp`): the numbers in the search can be tuned by self-play.
 - **Hand-written evaluation** (`eval`): used to play the very first training games, and when no network is loaded.
 - **Learning from itself** (`datagen`, `tools/improve.sh`): play games, train on the scores the search gave, and keep

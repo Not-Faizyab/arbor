@@ -6,15 +6,19 @@ CXX ?= g++
 ARCH ?= native
 VERSION := 0.1
 NET ?= $(wildcard nets/arbor.net)
+POLICY ?= $(wildcard nets/arbor.policy)
 EXE ?= arbor
 CXXFLAGS := -std=c++20 -O3 -march=$(ARCH) -ffp-contract=off -Wall -Wextra -DNDEBUG -DARBOR_VERSION='"$(VERSION)"' $(EXTRA)
 ifneq ($(NET),)
 CXXFLAGS += -DARBOR_NET='"$(abspath $(NET))"'
 endif
+ifneq ($(POLICY),)
+CXXFLAGS += -DARBOR_POLICY='"$(abspath $(POLICY))"'
+endif
 SRC := $(wildcard src/*.cpp)
 RULES := src/bitboard.cpp src/position.cpp src/movegen.cpp
 
-$(EXE): $(SRC) $(wildcard src/*.h) $(NET) Makefile
+$(EXE): $(SRC) $(wildcard src/*.h) $(NET) $(POLICY) Makefile
 	$(CXX) $(CXXFLAGS) -flto=auto -o $@ $(SRC) -lpthread
 
 build/test_rules: tests/test_rules.cpp $(RULES) $(wildcard src/*.h)
@@ -32,6 +36,10 @@ build/train: tools/train.cpp src/nnue.cpp src/bitboard.cpp $(wildcard src/*.h)
 build/convert: tools/convert.cpp $(RULES) $(wildcard src/*.h)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tools/convert.cpp $(RULES) -lpthread
+
+build/train_policy: tools/train_policy.cpp src/policy.cpp src/nnue.cpp $(RULES) $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) -std=c++20 -O3 -ffast-math -march=$(ARCH) -Wall -Wextra $(EXTRA) -o $@ tools/train_policy.cpp src/policy.cpp src/nnue.cpp $(RULES) -lpthread
 
 build/tune: tools/tune.cpp $(SRC) $(wildcard src/*.h)
 	@mkdir -p build

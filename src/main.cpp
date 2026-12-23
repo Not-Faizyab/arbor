@@ -133,10 +133,20 @@ void set_option(Engine& e, std::istringstream& in) {
     else if (name == "Threads") e.set_threads(std::clamp(atoi(value.c_str()), 1, 256));
     else if (name == "Move Overhead") e.overhead = std::clamp(atoi(value.c_str()), 0, 5000);
     else if (name == "EvalFile") {
-        if (value == "<embedded>") nnue::init();
+        if (value == "<embedded>") nnue::init(), policy::init();
         else if (!nnue::load(value)) printf("info string cannot load network %s\n", value.c_str());
+        if (value != "<embedded>") policy::load("");  // it only fits the network it was made for
         e.new_game();
-    } else printf("info string unknown option %s\n", name.c_str());
+    } else if (name == "PolicyFile") {
+        if (!policy::load(value)) printf("info string cannot load move predictor %s\n", value.c_str());
+        e.new_game();
+    }
+#ifdef ARBOR_TUNE
+#define X(field, start, low, high) else if (name == #field) for (auto& w : e.workers) { SearchParams p = w->prm; p.field = atoi(value.c_str()); w->set_params(p); }
+    ARBOR_PARAMS(X)
+#undef X
+#endif
+    else printf("info string unknown option %s\n", name.c_str());
 }
 
 void uci() {
@@ -151,7 +161,14 @@ void uci() {
                  "option name Hash type spin default 16 min 1 max 65536\n"
                  "option name Threads type spin default 1 min 1 max 256\n"
                  "option name Move Overhead type spin default 10 min 0 max 5000\n"
-                 "option name EvalFile type string default <embedded>\nuciok");
+                 "option name EvalFile type string default <embedded>\n"
+                 "option name PolicyFile type string default <embedded>");
+#ifdef ARBOR_TUNE
+#define X(field, start, low, high) printf("option name %s type spin default %d min %d max %d\n", #field, start, low, high);
+            ARBOR_PARAMS(X)
+#undef X
+#endif
+            puts("uciok");
         } else if (cmd == "isready") puts("readyok");
         else if (cmd == "ucinewgame") e.new_game();
         else if (cmd == "position") e.halt(), set_position(e, in);
@@ -257,6 +274,7 @@ int main(int argc, char** argv) {
     init_bitboards();
     init_eval();
     nnue::init();
+    policy::init();
     std::string cmd = argc > 1 ? argv[1] : "";
     if (cmd == "bench") {
         Engine e;
