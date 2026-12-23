@@ -88,97 +88,151 @@ float total(const V& v) {
     return t;
 }
 
-// Forward pass, and backward pass into `g` when given. Returns the squared error.
-float process(const Params& p, Params* g, const Decoded& d) {
+// Forward pass, and backward pass into `g` when given, for M positions with the same output bucket.
+// Doing several at once shares the cost of bringing the small layers' weights out of memory.
+// Returns the sum of squared errors.
+template <int M>
+float process_group(const Params& p, Params* g, const Decoded* const* d) {
     const V zero = {}, one = zero + 1.0f;
-    const int b = d.bucket;
-    V value[2 * WIDTH], squared[2 * WIDTH];
-    for (int side = 0; side < 2; side++) {
-        const u16* active = d.active[side];
-        // Work through the layer a few registers at a time, so that running sums stay in registers.
-        constexpr int GROUP = std::min(8, WIDTH);
-        for (int at = 0; at < WIDTH; at += GROUP) {
-            V acc[GROUP];
-            for (int j = 0; j < GROUP; j++) acc[j] = p.feature_bias[at + j];
-            for (int i = 0; i < d.count; i++) {
-                const V* w = p.feature[active[i]] + at;
-                for (int j = 0; j < GROUP; j++) acc[j] += w[j];
-            }
-            for (int j = 0; j < GROUP; j++) {
-                V c = acc[j] > zero ? acc[j] : zero;
-                c = c < one ? c : one;
-                value[side * WIDTH + at + j] = c;
-                squared[side * WIDTH + at + j] = c * c;
+    const int b = d[0]->bucket;
+    constexpr int WIDE = 2 * WIDTH, PACK = 4;  // PACK neurons at a time keeps every running sum in a register
+    static_assert(L1 % PACK == 0);
+    V value[M][WIDE], squared[M][WIDE];
+    for (int m = 0; m < M; m++)
+        for (int side = 0; side < 2; side++) {
+            const u16* active = d[m]->active[side];
+            constexpr int GROUP = std::min(8, WIDTH);
+            for (int at = 0; at < WIDTH; at += GROUP) {
+                V acc[GROUP];
+                for (int j = 0; j < GROUP; j++) acc[j] = p.feature_bias[at + j];
+                for (int i = 0; i < d[m]->count; i++) {
+                    const V* w = p.feature[active[i]] + at;
+                    for (int j = 0; j < GROUP; j++) acc[j] += w[j];
+                }
+                for (int j = 0; j < GROUP; j++) {
+                    V c = acc[j] > zero ? acc[j] : zero;
+                    c = c < one ? c : one;
+                    value[m][side * WIDTH + at + j] = c;
+                    squared[m][side * WIDTH + at + j] = c * c;
+                }
             }
         }
-    }
-    float z1[L1], a1[2 * L1];
-    for (int k = 0; k < L1; k++) {
-        V sum = zero;
-        for (int j = 0; j < 2 * WIDTH; j++) sum += squared[j] * p.dense1[b][k][j];
-        z1[k] = total(sum) + ((const float*)p.bias1[b])[k];
-        a1[k] = std::min(std::max(z1[k], 0.0f), 1.0f);
-        a1[L1 + k] = std::min(z1[k] * z1[k], 1.0f);
-    }
-    constexpr int W2 = L2 / LANES;
-    V z2[W2], c2[W2], last = zero;
-    for (int k = 0; k < W2; k++) z2[k] = p.bias2[b][k];
-    for (int i = 0; i < 2 * L1; i++)
-        for (int k = 0; k < W2; k++) z2[k] += a1[i] * p.dense2[b][i][k];
-    for (int k = 0; k < W2; k++) {
-        c2[k] = z2[k] > zero ? z2[k] : zero;
-        c2[k] = c2[k] < one ? c2[k] : one;
-        last += c2[k] * c2[k] * p.dense3[b][k];
-    }
-    const float out = z1[0] + total(last) + p.bias3[b];
-    const float guess = 1 / (1 + std::exp(-out)), err = guess - d.target;
-    if (!g) return err * err;
 
-    const float grad = 2 * err * guess * (1 - guess);
-    g->bias3[b] += grad;
-    V d2[W2];
-    for (int k = 0; k < W2; k++) {
-        g->dense3[b][k] += grad * c2[k] * c2[k];
-        const Mask live = (c2[k] > zero) & (c2[k] < one);
-        d2[k] = live ? 2.0f * grad * c2[k] * p.dense3[b][k] : zero;
-        g->bias2[b][k] += d2[k];
+    float z1[M][L1], d1[M][L1];
+    for (int k = 0; k < L1; k += PACK) {
+        V sum[M][PACK] = {};
+        for (int j = 0; j < WIDE; j++)
+            for (int q = 0; q < PACK; q++) {
+                const V w = p.dense1[b][k + q][j];
+                for (int m = 0; m < M; m++) sum[m][q] += squared[m][j] * w;
+            }
+        for (int m = 0; m < M; m++)
+            for (int q = 0; q < PACK; q++) z1[m][k + q] = total(sum[m][q]) + ((const float*)p.bias1[b])[k + q];
     }
-    float da[2 * L1];
-    for (int i = 0; i < 2 * L1; i++) {
-        V sum = zero;
+
+    float loss = 0;
+    constexpr int W2 = L2 / LANES;
+    for (int m = 0; m < M; m++) {
+        float a1[2 * L1];
+        for (int k = 0; k < L1; k++) {
+            a1[k] = std::min(std::max(z1[m][k], 0.0f), 1.0f);
+            a1[L1 + k] = std::min(z1[m][k] * z1[m][k], 1.0f);
+        }
+        V z2[W2], c2[W2], last = zero;
+        for (int k = 0; k < W2; k++) z2[k] = p.bias2[b][k];
+        for (int i = 0; i < 2 * L1; i++)
+            for (int k = 0; k < W2; k++) z2[k] += a1[i] * p.dense2[b][i][k];
         for (int k = 0; k < W2; k++) {
-            g->dense2[b][i][k] += a1[i] * d2[k];
-            sum += d2[k] * p.dense2[b][i][k];
+            c2[k] = z2[k] > zero ? z2[k] : zero;
+            c2[k] = c2[k] < one ? c2[k] : one;
+            last += c2[k] * c2[k] * p.dense3[b][k];
         }
-        da[i] = total(sum);
+        const float out = z1[m][0] + total(last) + p.bias3[b];
+        const float guess = 1 / (1 + std::exp(-out)), err = guess - d[m]->target;
+        loss += err * err;
+        if (!g) continue;
+
+        const float grad = 2 * err * guess * (1 - guess);
+        g->bias3[b] += grad;
+        V d2[W2];
+        for (int k = 0; k < W2; k++) {
+            g->dense3[b][k] += grad * c2[k] * c2[k];
+            const Mask live = (c2[k] > zero) & (c2[k] < one);
+            d2[k] = live ? 2.0f * grad * c2[k] * p.dense3[b][k] : zero;
+            g->bias2[b][k] += d2[k];
+        }
+        float da[2 * L1];
+        for (int i = 0; i < 2 * L1; i++) {
+            V sum = zero;
+            for (int k = 0; k < W2; k++) {
+                g->dense2[b][i][k] += a1[i] * d2[k];
+                sum += d2[k] * p.dense2[b][i][k];
+            }
+            da[i] = total(sum);
+        }
+        for (int k = 0; k < L1; k++) {
+            const float z = z1[m][k];
+            float x = k == 0 ? grad : 0;
+            if (z > 0 && z < 1) x += da[k];
+            if (z * z < 1) x += 2 * z * da[L1 + k];
+            ((float*)g->bias1[b])[k] += x;
+            d1[m][k] = x;
+        }
     }
-    V back[2 * WIDTH] = {};
-    for (int k = 0; k < L1; k++) {
-        float d1 = k == 0 ? grad : 0;
-        if (z1[k] > 0 && z1[k] < 1) d1 += da[k];
-        if (z1[k] * z1[k] < 1) d1 += 2 * z1[k] * da[L1 + k];
-        ((float*)g->bias1[b])[k] += d1;
-        const V* w = p.dense1[b][k];
-        V* gw = g->dense1[b][k];
-        for (int j = 0; j < 2 * WIDTH; j++) {
-            gw[j] += d1 * squared[j];
-            back[j] += d1 * w[j];
+    if (!g) return loss;
+
+    V back[M][WIDE] = {};
+    for (int k = 0; k < L1; k += PACK)
+        for (int j = 0; j < WIDE; j++)
+            for (int q = 0; q < PACK; q++) {
+                const V w = p.dense1[b][k + q][j];
+                V sum = g->dense1[b][k + q][j];
+                for (int m = 0; m < M; m++) {
+                    sum += d1[m][k + q] * squared[m][j];
+                    back[m][j] += d1[m][k + q] * w;
+                }
+                g->dense1[b][k + q][j] = sum;
+            }
+    for (int m = 0; m < M; m++)
+        for (int side = 0; side < 2; side++) {
+            V* from = back[m] + side * WIDTH;
+            for (int j = 0; j < WIDTH; j++) {
+                const V c = value[m][side * WIDTH + j];
+                const Mask live = (c > zero) & (c < one);
+                from[j] = live ? 2.0f * c * from[j] : zero;
+                g->feature_bias[j] += from[j];
+            }
+            for (int i = 0; i < d[m]->count; i++) {
+                V* gf = g->feature[d[m]->active[side][i]];
+                for (int j = 0; j < WIDTH; j++) gf[j] += from[j];
+            }
         }
+    return loss;
+}
+
+float process(const Params& p, Params* g, const Decoded& d) {
+    const Decoded* one = &d;
+    return process_group<1>(p, g, &one);
+}
+
+// Runs every `stride`-th sample starting at `first`, grouped by output bucket.
+double process_many(const Params& p, Params* g, const Sample* samples, size_t count, size_t first, size_t stride, float wdl) {
+    constexpr int M = 4;
+    static thread_local std::vector<Decoded> decoded(BUCKETS * M);
+    int waiting[BUCKETS] = {};
+    double loss = 0;
+    for (size_t i = first; i < count; i += stride) {
+        const int b = output_bucket(popcount(samples[i].occ));
+        decode(samples[i], decoded[b * M + waiting[b]], wdl);
+        if (++waiting[b] < M) continue;
+        const Decoded* group[M];
+        for (int m = 0; m < M; m++) group[m] = &decoded[b * M + m];
+        loss += process_group<M>(p, g, group);
+        waiting[b] = 0;
     }
-    for (int side = 0; side < 2; side++) {
-        V* from = back + side * WIDTH;
-        for (int j = 0; j < WIDTH; j++) {
-            const V c = value[side * WIDTH + j];
-            const Mask live = (c > zero) & (c < one);
-            from[j] = live ? 2.0f * c * from[j] : zero;
-            g->feature_bias[j] += from[j];
-        }
-        for (int i = 0; i < d.count; i++) {
-            V* gf = g->feature[d.active[side][i]];
-            for (int j = 0; j < WIDTH; j++) gf[j] += from[j];
-        }
-    }
-    return err * err;
+    for (int b = 0; b < BUCKETS; b++)
+        for (int m = 0; m < waiting[b]; m++) loss += process(p, g, decoded[b * M + m]);
+    return loss;
 }
 
 bool save_net(Params& p, const std::string& path) {
@@ -332,12 +386,7 @@ int main(int argc, char** argv) {
     };
     // Measured against the search score alone, so that runs with different `wdl` can be compared.
     auto validate = [&] {
-        parallel([&](int t) {
-            double sum = 0;
-            Decoded d;
-            for (size_t i = t; i < held.size(); i += threads) decode(held[i], d, 0), sum += process(*p, nullptr, d);
-            loss[t] = sum;
-        });
+        parallel([&](int t) { loss[t] = process_many(*p, nullptr, held.data(), held.size(), t, threads, 0); });
         double sum = 0;
         for (double x : loss) sum += x;
         return sum / std::max<size_t>(held.size(), 1);
@@ -362,12 +411,7 @@ int main(int argc, char** argv) {
             const float lr = lr0 * warm * (last_lr + (1 - last_lr) * 0.5f * (1 + std::cos(progress * 3.14159265f)));
             const float b1 = 0.9f, b2 = 0.999f;
             const float c1 = 1 / (1 - std::pow(b1, float(std::min<u64>(step, 100000)))), c2 = 1 / (1 - std::pow(b2, float(std::min<u64>(step, 100000))));
-            parallel([&](int t) {
-                double s = 0;
-                Decoded d;
-                for (int i = t; i < batch; i += threads) decode(first[i], d, wdl), s += process(*p, grads[t].get(), d);
-                loss[t] = s;
-            });
+            parallel([&](int t) { loss[t] = process_many(*p, grads[t].get(), first, size_t(batch), t, threads, wdl); });
             // Adam with decoupled weight decay; gradients are cleared on the way.
             parallel([&](int t) {
                 const size_t from = Params::BLOCKS * t / threads, to = Params::BLOCKS * (t + 1) / threads;
