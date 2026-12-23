@@ -31,8 +31,8 @@ Measured on 4 cores of a 2.1 GHz cloud machine, one thread per engine, from unba
 
 | Opponent | Games | Won | Drawn | Lost | Score |
 |---|---|---|---|---|---|
-| Stockfish 19 at full strength, equal time, 1 second + 0.01 a move | 80 | 4 | 15 | 61 | 14% |
-| Stockfish 19 with about 1/30 of the thinking time (2,700 positions a move against 100,000) | 32 | 28 | 4 | 0 | 94% |
+| Stockfish 19 at full strength, equal time, 1 second + 0.01 a move | 100 | 13 | 22 | 65 | 24% |
+| Stockfish 19 with about 1/30 of the thinking time (2,700 positions a move against 100,000), earlier network | 32 | 28 | 4 | 0 | 94% |
 
 The aim is to beat Stockfish at full strength. These are short matches, so the scores are rough.
 
