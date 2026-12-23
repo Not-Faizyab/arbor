@@ -53,6 +53,8 @@
     X(corr_pawn, 64, 0, 160)              /* correction weights, in 1/1024 */ \
     X(corr_piece, 64, 0, 160)             \
     X(corr_cont, 64, 0, 160)              \
+    X(corr_latent, 64, 0, 160)            /* likewise, for positions the network sees as alike */ \
+    X(policy_tail, 1500, 0, 8000)         /* skip quiet moves once this / 1000 / depth^2 of the probability is left */ \
     X(doubt_middle, 130, 60, 220)         /* centipawns of doubt that leave the margins as they are */ \
     X(doubt_rfp, 400, 0, 1024)            /* how much doubt stretches each margin, in 1/1024 */ \
     X(doubt_futility, 400, 0, 1024)       \

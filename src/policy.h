@@ -74,4 +74,11 @@ void score(const Position& pos, nnue::Accumulator* stack, int ply, nnue::Cache& 
 // The likely size of the evaluation's error in centipawns, from the summary that nnue::evaluate gives.
 int doubt(const Position& pos, const float* summary);
 
+// A 14-bit label for how the network's middle layer sees the position. Positions it treats alike share a label.
+inline int signature(const float* summary) {
+    u32 bits = 0;
+    for (int i = 0; i < nnue::L1; i++) bits |= u32(summary[i] > 0) << (2 * i) | u32(summary[nnue::L1 + i] > 0.25f) << (2 * i + 1);
+    return int((bits * 0x9E3779B1u) >> 18);
+}
+
 }  // namespace policy

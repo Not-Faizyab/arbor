@@ -45,6 +45,7 @@ class MovePicker {
     int policy_ply = -1;   // where to ask the move predictor, if at all
     float likely[256];     // its opinion of each quiet move
     float current = 0;     // and of the move last handed out
+    float left = 1;        // probability of the quiet moves not handed out yet
     Move hash, killer{};
     int stage = HASH, at = 0, threshold;
     bool noisy_only;
@@ -87,6 +88,8 @@ public:
 
     // How much likelier than chance the predictor thinks the last move is, in units of log probability.
     float opinion() const { return current; }
+    // Probability that the best quiet move has not been handed out yet, or 1 if there is no telling.
+    float remaining() const { return left; }
 
     Move next(bool skip_quiets) {
         current = 0;
@@ -139,7 +142,7 @@ public:
                 while (!skip_quiets && at < list.size) {
                     Move m = best_next();
                     if (m == hash || m == killer) continue;
-                    if (policy_ply >= 0) current = likely[at - 1];
+                    if (policy_ply >= 0) current = likely[at - 1], left -= std::exp(current) / float(list.size);
                     return m;
                 }
                 stage = BAD_NOISY;
@@ -197,16 +200,18 @@ void Worker::clear() {
     std::memset(cont_hist, 0, sizeof cont_hist);
     std::memset(cont_corr_hist, 0, sizeof cont_corr_hist);
     std::memset(pawn_corr, 0, sizeof pawn_corr);
+    std::memset(latent_corr, 0, sizeof latent_corr);
     std::memset(piece_corr, 0, sizeof piece_corr);
 }
 
-int Worker::evaluate(const Position& pos, int ply, int& doubt) {
+int Worker::evaluate(const Position& pos, Stack* ss, int ply) {
     int v;
-    doubt = 0;
+    ss->doubt = 0, ss->latent = -1;
     if (policy::available()) {
         alignas(64) float summary[nnue::SUMMARY];
         v = nnue::evaluate(pos, acc, ply, cache, summary);
-        doubt = std::clamp(policy::doubt(pos, summary) / DOUBT_STEP, 1, DOUBT_MAX);
+        ss->doubt = std::clamp(policy::doubt(pos, summary) / DOUBT_STEP, 1, DOUBT_MAX);
+        ss->latent = policy::signature(summary);
     } else {
         v = nnue::available() ? nnue::evaluate(pos, acc, ply, cache) : hand_eval(pos);
     }
@@ -228,6 +233,7 @@ int Worker::correct(const Position& pos, const Stack* ss, int raw) const {
         Move m = (ss - 1)->move;
         c += prm.corr_cont * (*(ss - 2)->cont_corr)[pos.board[m.to()]][m.to()];
     }
+    if (ss->latent >= 0) c += prm.corr_latent * latent_corr[us][ss->latent];
     int v = raw * (220 - pos.rule50) / 220 + c / 1024;
     return std::clamp(v, -MATE_BOUND + 1, MATE_BOUND - 1);
 }
@@ -236,6 +242,7 @@ void Worker::learn_correction(const Position& pos, const Stack* ss, int diff, in
     Color us = pos.stm();
     int bonus = std::clamp(diff * depth / 8, -CORR_MAX / 4, CORR_MAX / 4);
     nudge(pawn_corr[us][pos.pawn_key & 16383], bonus, CORR_MAX);
+    if (ss->latent >= 0) nudge(latent_corr[us][ss->latent], bonus, CORR_MAX);
     nudge(piece_corr[us][WHITE][pos.non_pawn_key[WHITE] & 16383], bonus, CORR_MAX);
     nudge(piece_corr[us][BLACK][pos.non_pawn_key[BLACK] & 16383], bonus, CORR_MAX);
     if ((ss - 1)->move && (ss - 2)->cont_corr) {
@@ -319,7 +326,7 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
     if (out_of_time()) return 0;
     if (is_draw(pos, ply)) return 0;
     const bool in_check = pos.in_check();
-    if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply, ss->doubt);
+    if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ss, ply);
 
     TTHit hit = shared.tt.probe(pos.key, ply);
     const bool was_pv = PV || hit.pv;
@@ -330,8 +337,8 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
         best = mated_in(ply);
         ss->eval = NO_SCORE;
     } else {
-        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt;
-        else raw = evaluate(pos, ply, ss->doubt);
+        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt, ss->latent = -1;
+        else raw = evaluate(pos, ss, ply);
         best = ss->eval = correct(pos, ss, raw);
         if (hit.score != NO_SCORE && !is_mate_score(hit.score) && (hit.bound & (hit.score > best ? LOWER : UPPER))) best = hit.score;
         if (best >= beta) {
@@ -391,7 +398,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
 
     if (!root) {
         if (is_draw(pos, ply)) return 1 - int(nodes() & 2);
-        if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply, ss->doubt);
+        if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ss, ply);
         alpha = std::max(alpha, mated_in(ply));
         beta = std::min(beta, -mated_in(ply + 1));
         if (alpha >= beta) return alpha;
@@ -415,8 +422,8 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     } else if (excluded) {
         raw = guess = ss->eval;
     } else {
-        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt;
-        else raw = evaluate(pos, ply, ss->doubt);
+        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt, ss->latent = -1;
+        else raw = evaluate(pos, ss, ply);
         guess = ss->eval = correct(pos, ss, raw);
         if (!hit.found) shared.tt.store(hit, pos.key, ply, NULL_MOVE, NO_SCORE, raw, ss->doubt, 0, NONE, was_pv);
         if (hit.score != NO_SCORE && !is_mate_score(hit.score) && (hit.bound & (hit.score > guess ? LOWER : UPPER))) guess = hit.score;
@@ -505,6 +512,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
             const int reduced = std::max(0, depth - base_r / 1024 + history / prm.prune_hist_div);
             if (!noisy) {
                 if (tried * 1024 > (prm.lmp_base + prm.lmp_mul * depth * depth) / (2 - improving)) skip_quiets = true;
+                if (!PV && picker.remaining() * float(1000 * depth * depth) < float(prm.policy_tail)) skip_quiets = true;
                 if (!in_check && reduced <= 9 && ss->eval + stretch(prm.futility_base + prm.futility_mul * reduced, ss->doubt, prm.doubt_futility) <= alpha) skip_quiets = true;
                 if (depth <= 5 && history < -prm.hist_prune * depth) continue;
                 if (!pos.see_ge(m, -prm.see_quiet * reduced * reduced)) continue;
