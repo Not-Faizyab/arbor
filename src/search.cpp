@@ -17,7 +17,7 @@ constexpr int mated_in(int ply) { return -MATE + ply; }
 
 }  // namespace
 
-void Shared::begin(const Limits& l, Color stm, int overhead_ms) {
+void Shared::begin(const Limits& l, Color stm, int overhead_ms, bool new_search) {
     limits = l;
     stop = false;
     start = std::chrono::steady_clock::now();
@@ -32,7 +32,7 @@ void Shared::begin(const Limits& l, Color stm, int overhead_ms) {
         soft_ms = std::max<i64>(1, i64(std::min(base * 0.72, left * 0.5)));
         hard_ms = std::max<i64>(1, i64(std::min(base * 3.2, left * 0.65)));
     }
-    tt.new_search();
+    if (new_search) tt.new_search();
 }
 
 // Hands out moves in the order they should be tried, generating them only when needed.
@@ -727,5 +727,14 @@ SearchResult Worker::think(const Position& root, const std::vector<u64>& game, c
             if (legal.size == 1 && !shared.limits.movetime && depth >= 8) break;
         }
     }
+    if (ss->doubt) result.doubt = ss->doubt * DOUBT_STEP + DOUBT_STEP / 2;
     return result;
+}
+
+void Worker::opinions(const Position& pos, const MoveList& quiet, float* out) {
+    std::fill(out, out + quiet.size, 0.0f);
+    if (!policy::available() || pos.in_check()) return;
+    acc[0].ready[WHITE] = acc[0].ready[BLACK] = false;
+    acc[0].dirty = Dirty{};
+    policy::score(pos, acc, 0, cache, quiet, out);
 }

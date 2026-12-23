@@ -30,7 +30,7 @@ struct Shared {
     i64 elapsed_ms() const {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     }
-    void begin(const Limits& l, Color stm, int overhead_ms);
+    void begin(const Limits& l, Color stm, int overhead_ms, bool new_search = true);
 };
 
 using PieceTo = i16[12][64];
@@ -48,6 +48,7 @@ struct Stack {
 struct SearchResult {
     Move best{};
     int score = 0, depth = 0;
+    int doubt = 100;  // likely error of the static evaluation, in centipawns
 };
 
 class Worker {
@@ -56,6 +57,8 @@ public:
     void clear();
     // `keys` are the hash keys of the game so far, ending with the key of `root`.
     SearchResult think(const Position& root, const std::vector<u64>& keys, const std::vector<std::unique_ptr<Worker>>* team = nullptr);
+    // The move predictor's opinion of each quiet move, or zeros without one.
+    void opinions(const Position& pos, const MoveList& quiet, float* out);
     u64 nodes() const { return nodes_.load(std::memory_order_relaxed); }
     bool quiet = false;  // print nothing
 #ifdef ARBOR_TUNE

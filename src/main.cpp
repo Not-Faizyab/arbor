@@ -7,6 +7,7 @@
 #include <sstream>
 #include <thread>
 
+#include "belief.h"
 #include "datagen.h"
 #include "eval.h"
 #include "fortress.h"
@@ -38,6 +39,11 @@ struct Engine {
     Position pos = *Position::from_fen(Position::START_FEN);
     std::vector<u64> keys{pos.key};
     int overhead = 10;
+    bool use_belief = false;
+    int sure = 995;  // stop thinking when this sure of the move, in 1/1000 (on the clock only)
+    std::atomic<bool> halted{false};
+    std::unique_ptr<BeliefSearch> belief;
+    BeliefSettings belief_settings;
 
     Engine() { set_threads(1); }
     ~Engine() { halt(); }
@@ -46,6 +52,7 @@ struct Engine {
         for (int i = 0; i < n; i++) workers.push_back(std::make_unique<Worker>(shared, i));
     }
     void halt() {
+        halted = true;
         shared.stop = true;
         if (main.joinable()) main.join();
     }
@@ -57,6 +64,22 @@ struct Engine {
     void go(const Limits& limits) {
         if (main.joinable()) main.join();
         shared.begin(limits, pos.stm(), overhead);
+        halted = false;
+        if (use_belief) {
+            // The soft limit is what an ordinary search aims for; this one can stop anywhere, so it may use a bit more.
+            const i64 ms = limits.movetime ? shared.hard_ms : shared.soft_ms ? std::min<i64>(shared.soft_ms * 5 / 4, shared.hard_ms) : 5000;
+            main = std::thread([this, limits, ms] {
+                workers[0]->quiet = true;
+                BeliefSearch search(shared, *workers[0]);
+                search.settings = belief_settings;
+                const BeliefResult r = search.think(pos, keys, limits.nodes, ms, limits.nodes ? 2.0 : sure / 1000.0, halted);
+                workers[0]->quiet = false;
+                printf("info depth %d score cp %d nodes %llu string %d looks, %.0f%% sure\n", std::max(1, r.depth), r.score, (unsigned long long)r.nodes, r.looks, 100 * r.sure);
+                printf("bestmove %s\n", move_name(r.best).c_str());
+                fflush(stdout);
+            });
+            return;
+        }
         main = std::thread([this, limits] {
             std::vector<std::thread> helpers;
             for (size_t i = 1; i < workers.size(); i++) helpers.emplace_back([this, i] { workers[i]->think(pos, keys); });
@@ -131,6 +154,14 @@ void set_option(Engine& e, std::istringstream& in) {
     std::getline(in >> std::ws, value);
     if (name == "Hash") e.shared.tt.resize(size_t(std::clamp(atoi(value.c_str()), 1, 65536)));
     else if (name == "Threads") e.set_threads(std::clamp(atoi(value.c_str()), 1, 256));
+    else if (name == "Belief") e.use_belief = value == "true";
+    else if (name == "Sure") e.sure = atoi(value.c_str());
+    else if (name == "Look") e.belief_settings.look = atoi(value.c_str());
+    else if (name == "Open") e.belief_settings.open_at = atoi(value.c_str());
+    else if (name == "Width") e.belief_settings.width = atoi(value.c_str());
+    else if (name == "Optimism") e.belief_settings.optimism = atoi(value.c_str());
+    else if (name == "First") e.belief_settings.first = atoi(value.c_str());
+    else if (name == "Caution") e.belief_settings.doubt_choice = atoi(value.c_str());
     else if (name == "Move Overhead") e.overhead = std::clamp(atoi(value.c_str()), 0, 5000);
     else if (name == "EvalFile") {
         if (value == "<embedded>") nnue::init(), policy::init();
@@ -161,6 +192,11 @@ void uci() {
                  "option name Hash type spin default 16 min 1 max 65536\n"
                  "option name Threads type spin default 1 min 1 max 256\n"
                  "option name Move Overhead type spin default 10 min 0 max 5000\n"
+                 "option name Belief type check default false\noption name Sure type spin default 995 min 500 max 1000\n"
+                 "option name Look type spin default 800 min 50 max 100000\noption name Width type spin default 1000 min 10 max 10000\n"
+                 "option name Open type spin default 16000 min 1 max 100000000\n"
+                 "option name Optimism type spin default 200 min 0 max 1000\noption name First type spin default 150 min 0 max 1000\n"
+                 "option name Caution type spin default 500 min 0 max 3000\n"
                  "option name EvalFile type string default <embedded>\n"
                  "option name PolicyFile type string default <embedded>");
 #ifdef ARBOR_TUNE
