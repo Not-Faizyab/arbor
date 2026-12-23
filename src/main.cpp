@@ -1,6 +1,7 @@
 // UCI front end and command-line tools.
 #include <cstdio>
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -8,6 +9,7 @@
 
 #include "datagen.h"
 #include "eval.h"
+#include "fortress.h"
 #include "search.h"
 
 namespace {
@@ -193,6 +195,27 @@ void uci() {
             printf("hand %d", hand_eval(e.pos));
             if (nnue::available()) printf(" network %d", nnue::evaluate(e.pos, stack.get(), 0));
             puts("");
+        } else if (cmd == "prove") {
+            // prove [positions per attempt] [file for the certificate]
+            e.halt();
+            ProofLimits limits;
+            std::string path;
+            if (!(in >> limits.max_positions)) in.clear();
+            in >> path;
+            for (Color side : {WHITE, BLACK}) {
+                Certificate c;
+                ProofResult r = prove_hold_stepwise(e.pos, side, limits, &c);
+                const char* who = side == WHITE ? "White" : "Black";
+                if (r.verdict != ProofResult::PROVEN || !check_certificate(c, e.pos, side)) {
+                    printf("%s: no proof found (%zu positions examined)\n", who, r.explored);
+                    continue;
+                }
+                printf("%s cannot lose: proven with a closed set of %zu positions\n", who, r.closed_size);
+                if (path.empty()) continue;
+                std::ofstream out(path);
+                out << (side == WHITE ? "white" : "black") << '\n';
+                for (auto& entry : c.entries) out << entry.pos.fen() << " | " << (entry.reply ? move_name(entry.reply) : "-") << '\n';
+            }
         } else if (cmd == "bench") {
             int depth = 13;
             in >> depth;

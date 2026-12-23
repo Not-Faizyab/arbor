@@ -38,6 +38,40 @@ The aim is to keep beating Stockfish while shrinking its handicap.
 - **Learning** (`datagen`, `tools/train.cpp`, `tools/improve.sh`): play games, train on the scores the search gave,
   and keep the new network only if it wins a match against the old one.
 
+## Proving a draw
+
+Ordinary search looks a limited distance ahead, so it can keep reporting a big advantage in a position where nothing
+can ever happen. The `prove` command answers a different question: is there a closed set of positions that the
+defender never has to leave? Every attacker move must stay inside the set, and the defender must always have a reply
+that does. If such a set exists the defender cannot lose, and that is a proof, not an evaluation.
+
+```
+position fen 8/p7/kpP5/qrp1b3/rpP2b2/pP4b1/P3K3/8 w - - 0 1
+prove 100000 proof.txt
+White cannot lose: proven with a closed set of 10401 positions
+```
+
+This is Penrose's position. Stockfish 19 scored it -8.15 for White after 26 million positions. The proof takes about
+0.03 seconds. `tools/check_certificate.py proof.txt` checks the result with python-chess, which shares no code with Arbor.
+
+`tests/fortresses.txt` holds 240 random positions proven this way. On samples of them, searching a million positions each:
+
+| Kind of position | Sample | Stockfish 19 sees +1 or more | Arbor's search sees +1 or more |
+|---|---|---|---|
+| Sealed pawn wall, attacker has extra rooks | 60 | 48% | 97% |
+| Blockade, attacker has only bishops of the wrong colour | 150 | 0% | not measured |
+
+Limits, as measured:
+
+- It proves only positions that are sealed or nearly so. In ordinary blockades the attacker can sacrifice to break
+  in, and it proved none of the 600 tried.
+- A version that let the search judge such breaks was tried and removed. Where it disagreed with Stockfish by a pawn
+  or more, playing the positions out favoured Stockfish 7 times out of 7.
+- It is a separate command. The search does not use it yet, so it does not affect playing strength.
+
+Earlier work: Eiko Bleicher's Freezer solves blocked endings from restrictions supplied in advance, and Guid and Bratko
+studied detecting fortresses from how search scores behave.
+
 ## Tests
 
 ```bash

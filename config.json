@@ -60,7 +60,7 @@
     },
     "config_name": "config.json",
     "output": 0,
-    "seed": 22,
+    "seed": 1,
     "variant": 0,
     "type": 0,
     "gauntlet_seeds": 1,
@@ -69,8 +69,8 @@
     "wait": 0,
     "autosaveinterval": 20,
     "games": 2,
-    "rounds": 30,
-    "concurrency": 2,
+    "rounds": 150,
+    "concurrency": 4,
     "force_concurrency": false,
     "recover": true,
     "noswap": false,
@@ -89,12 +89,16 @@
     },
     "engines": [
         {
-            "name": "arbor",
+            "name": "new",
             "dir": "",
-            "cmd": "/tmp/claude-0/s/222336831086/scratchpad/v2",
+            "cmd": "./build/arbor-loop",
             "args": "",
             "restart": false,
             "options": [
+                [
+                    "EvalFile",
+                    "build/round1.net"
+                ],
                 [
                     "Hash",
                     "16"
@@ -112,18 +116,22 @@
                     "moves": 0,
                     "timemargin": 0
                 },
-                "nodes": 200000,
+                "nodes": 15000,
                 "plies": 0
             },
             "variant": 0
         },
         {
-            "name": "SF_1/100",
+            "name": "old",
             "dir": "",
-            "cmd": "/home/user/chess/stockfish/src/stockfish",
+            "cmd": "./build/arbor-loop",
             "args": "",
             "restart": false,
             "options": [
+                [
+                    "EvalFile",
+                    "nets/arbor.net"
+                ],
                 [
                     "Hash",
                     "16"
@@ -141,23 +149,23 @@
                     "moves": 0,
                     "timemargin": 0
                 },
-                "nodes": 800,
+                "nodes": 15000,
                 "plies": 0
             },
             "variant": 0
         }
     ],
     "stats": {
-        "arbor vs SF_1/100": {
-            "wins": 54,
-            "losses": 2,
-            "draws": 4,
-            "penta_WW": 24,
-            "penta_WD": 4,
-            "penta_WL": 2,
-            "penta_DD": 0,
-            "penta_LD": 0,
-            "penta_LL": 0
+        "new vs old": {
+            "wins": 147,
+            "losses": 76,
+            "draws": 77,
+            "penta_WW": 30,
+            "penta_WD": 39,
+            "penta_WL": 48,
+            "penta_DD": 13,
+            "penta_LD": 12,
+            "penta_LL": 8
         }
     }
 }

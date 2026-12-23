@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "../src/eval.h"
+#include "../src/fortress.h"
 #include "../src/search.h"
 
 static int failures = 0;
@@ -141,10 +142,35 @@ static void search_puzzles() {
     CHECK(nodes[0] == nodes[1], "search is not reproducible: %llu vs %llu", (unsigned long long)nodes[0], (unsigned long long)nodes[1]);
 }
 
+static void fortress_proofs() {
+    ProofLimits limits;
+    limits.max_positions = 50000;
+    std::string why;
+    Certificate c;
+    Position penrose = *Position::from_fen("8/p7/kpP5/qrp1b3/rpP2b2/pP4b1/P3K3/8 w - - 0 1");
+    CHECK(prove_hold_stepwise(penrose, WHITE, limits, &c).verdict == ProofResult::PROVEN, "Penrose's position not proven");
+    CHECK(check_certificate(c, penrose, WHITE, &why), "certificate rejected: %s", why.c_str());
+
+    // The checker must notice a certificate with a hole in it, or for another position.
+    Certificate holed = c;
+    holed.entries.erase(holed.entries.begin() + 5);
+    CHECK(!check_certificate(holed, penrose, WHITE), "accepted a certificate with a missing position");
+    CHECK(!check_certificate(c, *Position::from_fen(Position::START_FEN), WHITE), "accepted a certificate for another position");
+
+    // Lost positions must never be proven.
+    for (const char* fen : {"8/8/8/4k3/8/8/8/KQ6 b - - 0 1", "8/8/8/4k3/8/8/8/KR6 b - - 0 1", "4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", "4k3/8/4K3/8/4P3/8/8/8 w - - 0 1"})
+        CHECK(prove_hold_stepwise(*Position::from_fen(fen), BLACK, limits).verdict != ProofResult::PROVEN, "proved a lost position: %s", fen);
+    // The defender has the opposition here, and draws.
+    Position drawn = *Position::from_fen("4k3/8/8/4K3/4P3/8/8/8 b - - 0 1");
+    c.entries.clear();
+    CHECK(prove_hold_stepwise(drawn, BLACK, limits, &c).verdict == ProofResult::PROVEN && check_certificate(c, drawn, BLACK), "king and pawn draw not proven");
+}
+
 int main() {
     init_bitboards();
     init_eval();
     init_search();
+    fortress_proofs();
     search_puzzles();  // with the hand-written evaluation
     const char* path = "build/random_test.net";
     write_random_net(path);

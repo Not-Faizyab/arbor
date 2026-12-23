@@ -29,6 +29,10 @@ build/train: tools/train.cpp src/bitboard.cpp $(wildcard src/*.h)
 	@mkdir -p build
 	$(CXX) -std=c++20 -O3 -ffast-math -march=$(ARCH) -Wall -Wextra -o $@ tools/train.cpp src/bitboard.cpp -lpthread
 
+build/mine: tools/mine.cpp src/fortress.cpp $(RULES) $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ tools/mine.cpp src/fortress.cpp $(RULES) -lpthread
+
 .PHONY: test clean
 test: build/test_rules build/test_engine
 	./build/test_rules
