@@ -25,9 +25,13 @@ build/test_engine: tests/test_engine.cpp $(SRC) $(wildcard src/*.h)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/test_engine.cpp $(filter-out src/main.cpp,$(SRC)) -lpthread
 
-build/train: tools/train.cpp src/bitboard.cpp $(wildcard src/*.h)
+build/train: tools/train.cpp src/nnue.cpp src/bitboard.cpp $(wildcard src/*.h)
 	@mkdir -p build
-	$(CXX) -std=c++20 -O3 -ffast-math -march=$(ARCH) -Wall -Wextra -o $@ tools/train.cpp src/bitboard.cpp -lpthread
+	$(CXX) -std=c++20 -O3 -ffast-math -march=$(ARCH) -Wall -Wextra $(EXTRA) -o $@ tools/train.cpp src/nnue.cpp src/bitboard.cpp -lpthread
+
+build/convert: tools/convert.cpp $(RULES) $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ tools/convert.cpp $(RULES) -lpthread
 
 build/mine: tools/mine.cpp src/fortress.cpp $(RULES) $(wildcard src/*.h)
 	@mkdir -p build

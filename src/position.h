@@ -11,7 +11,9 @@ struct Dirty {
     struct Item { u8 pc, sq; };
     Item add[2], sub[2];
     u8 adds = 0, subs = 0;
-    bool mirror_change[2] = {false, false};  // that side's king crossed between the d and e files
+    // Set when a king moved, because each side's view of the board depends on where its king stands.
+    u8 king_from = 64, king_to = 64;
+    Color king_color = WHITE;
 };
 
 struct Position {

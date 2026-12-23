@@ -3,17 +3,17 @@
 # games, and keep it only if it wins a match against the current one.
 #
 # usage: tools/improve.sh FIRST_ROUND LAST_ROUND
-# settings (environment): GEN_SECONDS=1200 NODES=1500 EPOCHS=16 KEEP=4 WDL=0 LR=0.001 MATCH_ROUNDS=150 MATCH_NODES=15000 THREADS=4
+# settings (environment): GEN_SECONDS=1200 NODES=1500 MILLION=60 KEEP=4 WDL=0 LR=0.001 MATCH_ROUNDS=150 MATCH_NODES=15000 THREADS=4
 # FASTCHESS must point at the fastchess program.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 first=$1 last=$2
-: "${GEN_SECONDS:=1200}" "${NODES:=1500}" "${EPOCHS:=16}" "${KEEP:=4}" "${WDL:=0}" "${LR:=0.001}"
+: "${GEN_SECONDS:=1200}" "${NODES:=1500}" "${MILLION:=60}" "${KEEP:=4}" "${WDL:=0}" "${LR:=0.001}"
 : "${MATCH_ROUNDS:=150}" "${MATCH_NODES:=15000}" "${THREADS:=4}"
 mkdir -p data nets build
 make build/train > /dev/null
 make EXE=build/arbor-loop NET= build/arbor-loop > /dev/null
-best=nets/arbor.net
+best=nets/selfplay.net
 
 for ((k = first; k <= last; k++)); do
     echo "== round $k: generating games, $(date -u +%H:%M)"
@@ -24,7 +24,7 @@ for ((k = first; k <= last; k++)); do
     files=
     for ((i = k; i >= 0 && i > k - KEEP; i--)); do [ -f "data/g$i.bin" ] && files="data/g$i.bin${files:+,$files}"; done
     new="build/round$k.net"
-    ./build/train out="$new" data="$files" epochs="$EPOCHS" batch=8192 lr="$LR" wdl="$WDL" threads="$THREADS" | sed -n '/^training/p;$p'
+    ./build/train out="$new" data="$files" million="$MILLION" save="$MILLION" batch=8192 lr="$LR" wdl="$WDL" threads="$THREADS" | tail -1
 
     old_setting=hand; [ -f $best ] && old_setting=$best
     result=$(SEED=$k tools/match.sh "$MATCH_ROUNDS" "$THREADS" \

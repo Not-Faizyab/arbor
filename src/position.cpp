@@ -171,7 +171,7 @@ void Position::make(Move m, Dirty& d) {
     Piece pc = board[from], placed = m.is_promo() ? make_piece(us, m.promo()) : pc;
 
     d.adds = d.subs = 0;
-    d.mirror_change[WHITE] = d.mirror_change[BLACK] = false;
+    d.king_from = d.king_to = NO_SQ;
     auto do_remove = [&](Square s) { d.sub[d.subs++] = {board[s], u8(s)}; remove(s); };
     auto do_put = [&](Piece p, Square s) { d.add[d.adds++] = {u8(p), u8(s)}; put(p, s); };
 
@@ -193,7 +193,7 @@ void Position::make(Move m, Dirty& d) {
             if (PAWN_ATT[us][behind] & pieces(them, PAWN)) ep = u8(behind), key ^= KEYS.ep[file_of(ep)];
         }
     } else if (type_of(pc) == KING) {
-        d.mirror_change[us] = (file_of(from) > 3) != (file_of(to) > 3);
+        d.king_from = u8(from), d.king_to = u8(to), d.king_color = us;
         if (m.kind() == Move::CASTLE) {
             bool short_side = to > from;
             Square rook_from = short_side ? to + 1 : to - 2, rook_to = short_side ? to - 1 : to + 1;

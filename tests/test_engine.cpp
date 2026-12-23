@@ -1,6 +1,5 @@
 // Checks of network inference and of the search.
 #include <cstdio>
-#include <fstream>
 #include <memory>
 
 #include "../src/eval.h"
@@ -18,13 +17,7 @@ static void write_random_net(const char* path) {
     for (i16& x : net->feature_bias) x = i16(rng.below(200));
     for (auto& row : net->output) for (i16& x : row) x = i16(rng.below(255) - 127);
     for (i32& x : net->output_bias) x = rng.below(20001) - 10000;
-    std::ofstream out(path, std::ios::binary);
-    u32 head[2] = {MAGIC, u32(HIDDEN)};
-    out.write((const char*)head, sizeof head);
-    out.write((const char*)net->feature, sizeof net->feature);
-    out.write((const char*)net->feature_bias, sizeof net->feature_bias);
-    out.write((const char*)net->output, sizeof net->output);
-    out.write((const char*)net->output_bias, sizeof net->output_bias);
+    CHECK(save(*net, path), "cannot write %s", path);
 }
 
 // Incremental updates must match a fresh computation, however many moves are pending.

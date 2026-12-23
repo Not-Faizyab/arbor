@@ -1,8 +1,13 @@
 # Arbor
 
 A chess engine written from scratch in C++20. It has its own move generator, search, neural network and
-network trainer, and it learns only from games it plays against itself. No code, network or training data
-comes from another engine.
+network trainer. No code or network comes from another engine.
+
+The default network `nets/arbor.net` is trained by Arbor's own trainer on public game data from the
+[Leela Chess Zero](https://lczero.org) project, as published in
+[official-stockfish/master-binpacks](https://huggingface.co/datasets/official-stockfish/master-binpacks) under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). `nets/selfplay.net` is trained only on games
+Arbor played against itself.
 
 ## Use it
 
@@ -35,8 +40,10 @@ The aim is to keep beating Stockfish while shrinking its handicap.
 - **Network** (`nnue`): 768 inputs per side, mirrored by king side, 256 hidden units per side, 8 outputs by piece
   count. It is updated move by move instead of recomputed.
 - **Hand-written evaluation** (`eval`): used to play the very first training games, and when no network is loaded.
-- **Learning** (`datagen`, `tools/train.cpp`, `tools/improve.sh`): play games, train on the scores the search gave,
-  and keep the new network only if it wins a match against the old one.
+- **Learning from itself** (`datagen`, `tools/improve.sh`): play games, train on the scores the search gave, and keep
+  the new network only if it wins a match against the old one.
+- **Learning from public data** (`tools/convert.cpp`): decode published training files into Arbor's own samples.
+- **Trainer** (`tools/train.cpp`): plain C++ on the CPU, with no outside libraries.
 
 ## Proving a draw
 
