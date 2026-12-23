@@ -112,3 +112,8 @@ on mates and draws. `./arbor bench` prints a node count that changes only when t
 `tools/match.sh` and `tools/improve.sh` need [fastchess](https://github.com/Disservin/fastchess); set `FASTCHESS` to its path.
 The openings in `books/` are random, and were filtered with Stockfish to give one side a small edge.
 Stockfish is used for that and as an opponent, and for nothing else.
+
+## Licence
+
+Arbor is free software under the [GNU General Public License, version 3](LICENSE).
+Much of its code was written with the help of AI (Claude).
