@@ -4,3 +4,4 @@
 /data/
 *.o
 *.bin.tmp
+/config.json
