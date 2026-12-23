@@ -60,7 +60,7 @@
     },
     "config_name": "config.json",
     "output": 0,
-    "seed": 5,
+    "seed": 22,
     "variant": 0,
     "type": 0,
     "gauntlet_seeds": 1,
@@ -69,7 +69,7 @@
     "wait": 0,
     "autosaveinterval": 20,
     "games": 2,
-    "rounds": 60,
+    "rounds": 30,
     "concurrency": 2,
     "force_concurrency": false,
     "recover": true,
@@ -89,9 +89,9 @@
     },
     "engines": [
         {
-            "name": "lone_check",
+            "name": "arbor",
             "dir": "",
-            "cmd": "./arbor",
+            "cmd": "/tmp/claude-0/s/222336831086/scratchpad/v2",
             "args": "",
             "restart": false,
             "options": [
@@ -112,15 +112,15 @@
                     "moves": 0,
                     "timemargin": 0
                 },
-                "nodes": 15000,
+                "nodes": 200000,
                 "plies": 0
             },
             "variant": 0
         },
         {
-            "name": "v1",
+            "name": "SF_1/100",
             "dir": "",
-            "cmd": "/tmp/claude-0/s/222336831086/scratchpad/v1",
+            "cmd": "/home/user/chess/stockfish/src/stockfish",
             "args": "",
             "restart": false,
             "options": [
@@ -141,23 +141,23 @@
                     "moves": 0,
                     "timemargin": 0
                 },
-                "nodes": 15000,
+                "nodes": 800,
                 "plies": 0
             },
             "variant": 0
         }
     ],
     "stats": {
-        "lone_check vs v1": {
-            "wins": 38,
-            "losses": 44,
-            "draws": 38,
-            "penta_WW": 0,
-            "penta_WD": 3,
-            "penta_WL": 35,
-            "penta_DD": 14,
-            "penta_LD": 7,
-            "penta_LL": 1
+        "arbor vs SF_1/100": {
+            "wins": 54,
+            "losses": 2,
+            "draws": 4,
+            "penta_WW": 24,
+            "penta_WD": 4,
+            "penta_WL": 2,
+            "penta_DD": 0,
+            "penta_LD": 0,
+            "penta_LL": 0
         }
     }
 }

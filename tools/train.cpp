@@ -1,6 +1,6 @@
 // Trains the evaluation network on self-play samples, on the CPU, with no outside libraries.
 //
-// usage: train out=nets/new.net data=a.bin,b.bin [epochs=20] [batch=16384] [lr=0.001] [wdl=0.25] [threads=4] [init=old.net] [seed=1]
+// usage: train out=nets/new.net data=a.bin,b.bin [epochs=20] [batch=16384] [lr=0.001] [wdl=0] [threads=4] [decay=0.01] [init=old.net] [seed=1]
 //
 // The target mixes the search score with the final result: (1 - wdl) * sigmoid(score / 400) + wdl * result.
 #include <algorithm>
@@ -169,7 +169,7 @@ std::vector<Sample> read_samples(const std::string& paths) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::map<std::string, std::string> args = {{"epochs", "20"}, {"batch", "16384"}, {"lr", "0.001"}, {"wdl", "0.25"}, {"threads", "4"}, {"seed", "1"}, {"init", ""}, {"out", ""}, {"data", ""}};
+    std::map<std::string, std::string> args = {{"epochs", "20"}, {"batch", "16384"}, {"lr", "0.001"}, {"wdl", "0"}, {"threads", "4"}, {"seed", "1"}, {"decay", "0.01"}, {"init", ""}, {"out", ""}, {"data", ""}};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
     }
     if (args["out"].empty() || args["data"].empty()) return fputs("usage: train out=FILE data=A,B [epochs= batch= lr= wdl= threads= init= seed=]\n", stderr), 1;
     const int epochs = std::stoi(args["epochs"]), batch = std::stoi(args["batch"]), threads = std::stoi(args["threads"]);
-    const float lr0 = std::stof(args["lr"]), wdl = std::stof(args["wdl"]);
+    const float lr0 = std::stof(args["lr"]), wdl = std::stof(args["wdl"]), decay = std::stof(args["decay"]);
     Rng rng(std::stoull(args["seed"]));
 
     std::vector<Sample> data = read_samples(args["data"]);
@@ -218,11 +218,12 @@ int main(int argc, char** argv) {
         f(0);
         for (auto& t : pool) t.join();
     };
+    // Measured against the search score alone, so that runs with different `wdl` can be compared.
     auto validate = [&] {
         parallel([&](int t) {
             double sum = 0;
             Decoded d;
-            for (size_t i = t; i < held.size(); i += threads) decode(held[i], d, wdl), sum += process(*p, nullptr, d);
+            for (size_t i = t; i < held.size(); i += threads) decode(held[i], d, 0), sum += process(*p, nullptr, d);
             loss[t] = sum;
         });
         double sum = 0;
@@ -267,7 +268,7 @@ int main(int argc, char** argv) {
                     x /= batch;
                     mm[i] = b1 * mm[i] + (1 - b1) * x;
                     vv[i] = b2 * vv[i] + (1 - b2) * x * x;
-                    w[i] -= lr * mm[i] * c1 / (std::sqrt(vv[i] * c2) + 1e-8f);
+                    w[i] -= lr * (mm[i] * c1 / (std::sqrt(vv[i] * c2) + 1e-8f) + decay * w[i]);
                 }
                 for (size_t i = from; i < to; i++) {
                     float top = i < out_from ? FT_LIMIT : i < Params::SIZE - BUCKETS ? OUT_LIMIT : 1e9f;
