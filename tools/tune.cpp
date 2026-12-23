@@ -3,7 +3,11 @@
 // Each step moves every parameter a little in a random direction, plays a pair of games between that version and
 // its mirror image, and shifts all parameters towards the winner. No single step means much; the drift does.
 //
-// usage: tune out=data/tune.txt [net=nets/arbor.net] [policy=nets/arbor.policy] [pairs=20000] [nodes=5000] [threads=4] [seed=1] [rate=0.0025] [resume=1]
+// usage: tune out=data/tune.txt [net=nets/arbor.net] [policy=nets/arbor.policy] [pairs=20000] [nodes=5000] [threads=4] [seed=1] [resume=1] [only=name,name...]
+//   resume=1 starts from the values in `out`; only= tunes just the settings named.
+//
+// Steps are large at first and small at the end, and the result is the average over the last 40% of the run, because
+// with this many settings and so few games the last value alone would carry a lot of chance
 // Must be built with -DARBOR_TUNE.
 #include <algorithm>
 #include <atomic>
@@ -23,7 +27,7 @@
 struct Knob {
     const char* name;
     int SearchParams::*field;
-    double value, low, high, step;
+    double value, low, high, step, sum = 0;
 };
 
 static std::vector<Knob> knobs() {
@@ -73,7 +77,7 @@ static int play(Player& white, Player& black, Position pos, std::vector<u64> key
 }
 
 int main(int argc, char** argv) {
-    std::map<std::string, std::string> args = {{"out", ""}, {"net", "nets/arbor.net"}, {"policy", "nets/arbor.policy"}, {"pairs", "20000"}, {"nodes", "5000"}, {"threads", "4"}, {"seed", "1"}, {"rate", "0.0025"}, {"resume", "0"}};
+    std::map<std::string, std::string> args = {{"out", ""}, {"net", "nets/arbor.net"}, {"policy", "nets/arbor.policy"}, {"pairs", "20000"}, {"nodes", "5000"}, {"threads", "4"}, {"seed", "1"}, {"resume", "0"}, {"only", ""}};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -87,7 +91,6 @@ int main(int argc, char** argv) {
     if (!policy::load(args["policy"])) return fprintf(stderr, "cannot load %s\n", args["policy"].c_str()), 1;
     const int total = std::stoi(args["pairs"]), threads = std::stoi(args["threads"]);
     const u64 nodes = std::stoull(args["nodes"]);
-    const double rate = std::stod(args["rate"]);
 
     std::vector<Knob> k = knobs();
     if (args["resume"] == "1") {
@@ -96,13 +99,17 @@ int main(int argc, char** argv) {
         double value;
         while (in >> name >> value) for (Knob& x : k) if (name == x.name) x.value = value;
     }
+    if (!args["only"].empty())
+        for (Knob& x : k) if (("," + args["only"] + ",").find("," + std::string(x.name) + ",") == std::string::npos) x.step = 0;
+    int averaged = 0;
+    auto settled = [&](const Knob& x) { return averaged ? x.sum / averaged : x.value; };
     std::mutex lock;
     int begun = 0, finished = 0, wins = 0, losses = 0;
     const auto t0 = std::chrono::steady_clock::now();
 
     auto save = [&] {
         std::ofstream out(args["out"]);
-        for (Knob& x : k) out << x.name << ' ' << x.value << '\n';
+        for (Knob& x : k) out << x.name << ' ' << settled(x) << '\n';
     };
     auto run = [&](int id) {
         Rng rng(std::stoull(args["seed"]) * 15485863 + id);
@@ -149,10 +156,14 @@ int main(int argc, char** argv) {
             result -= play(*b, *a, pos, keys, nodes);
 
             std::lock_guard guard(lock);
-            const double gain = rate * std::pow((finished + 0.1 * total + 1) / (1.1 * total), -0.602 + 0.202) ;
-            for (size_t i = 0; i < k.size(); i++) k[i].value = std::clamp(k[i].value + gain * 10 * result * move[i], k[i].low, k[i].high);
+            const double progress = double(finished) / total, gain = 0.030 * std::pow(0.27, progress);
+            for (size_t i = 0; i < k.size(); i++) k[i].value = std::clamp(k[i].value + gain * result * move[i], k[i].low, k[i].high);
+            if (progress >= 0.6) {
+                averaged++;
+                for (Knob& x : k) x.sum += x.value;
+            }
             wins += result > 0, losses += result < 0;
-            if (++finished % 1000 == 0 || finished == total) {
+            if (++finished % 500 == 0 || finished == total) {
                 const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 printf("%d pairs, %.0f games a minute, %.0f min left, %.0f%% of pairs decided\n", finished, 120 * finished / s, (total - finished) * s / finished / 60, 100.0 * (wins + losses) / finished);
                 fflush(stdout);
@@ -164,5 +175,5 @@ int main(int argc, char** argv) {
     for (int i = 0; i < threads; i++) pool.emplace_back(run, i);
     for (auto& t : pool) t.join();
     const std::vector<Knob> before = knobs();
-    for (size_t i = 0; i < k.size(); i++) printf("%-18s %6.0f -> %6.0f  (%+.1f steps)\n", k[i].name, before[i].value, k[i].value, k[i].step ? (k[i].value - before[i].value) / k[i].step : 0.0);
+    for (size_t i = 0; i < k.size(); i++) printf("%-18s %6.0f -> %6.0f  (%+.1f steps)\n", k[i].name, before[i].value, settled(k[i]), k[i].step ? (settled(k[i]) - before[i].value) / k[i].step : 0.0);
 }
