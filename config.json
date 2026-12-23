@@ -60,7 +60,7 @@
     },
     "config_name": "config.json",
     "output": 0,
-    "seed": 13255,
+    "seed": 5,
     "variant": 0,
     "type": 0,
     "gauntlet_seeds": 1,
@@ -69,8 +69,8 @@
     "wait": 0,
     "autosaveinterval": 20,
     "games": 2,
-    "rounds": 40,
-    "concurrency": 4,
+    "rounds": 60,
+    "concurrency": 2,
     "force_concurrency": false,
     "recover": true,
     "noswap": false,
@@ -89,7 +89,36 @@
     },
     "engines": [
         {
-            "name": "arbor",
+            "name": "lone_check",
+            "dir": "",
+            "cmd": "./arbor",
+            "args": "",
+            "restart": false,
+            "options": [
+                [
+                    "Hash",
+                    "16"
+                ],
+                [
+                    "Threads",
+                    "1"
+                ]
+            ],
+            "limit": {
+                "tc": {
+                    "increment": 0,
+                    "fixed_time": 0,
+                    "time": 0,
+                    "moves": 0,
+                    "timemargin": 0
+                },
+                "nodes": 15000,
+                "plies": 0
+            },
+            "variant": 0
+        },
+        {
+            "name": "v1",
             "dir": "",
             "cmd": "/tmp/claude-0/s/222336831086/scratchpad/v1",
             "args": "",
@@ -106,66 +135,29 @@
             ],
             "limit": {
                 "tc": {
-                    "increment": 10,
+                    "increment": 0,
                     "fixed_time": 0,
-                    "time": 1000,
+                    "time": 0,
                     "moves": 0,
                     "timemargin": 0
                 },
-                "nodes": 0,
-                "plies": 0
-            },
-            "variant": 0
-        },
-        {
-            "name": "SF_3000",
-            "dir": "",
-            "cmd": "/home/user/chess/stockfish/src/stockfish",
-            "args": "",
-            "restart": false,
-            "options": [
-                [
-                    "UCI_LimitStrength",
-                    "true"
-                ],
-                [
-                    "UCI_Elo",
-                    "3000"
-                ],
-                [
-                    "Hash",
-                    "16"
-                ],
-                [
-                    "Threads",
-                    "1"
-                ]
-            ],
-            "limit": {
-                "tc": {
-                    "increment": 10,
-                    "fixed_time": 0,
-                    "time": 1000,
-                    "moves": 0,
-                    "timemargin": 0
-                },
-                "nodes": 0,
+                "nodes": 15000,
                 "plies": 0
             },
             "variant": 0
         }
     ],
     "stats": {
-        "arbor vs SF_3000": {
-            "wins": 24,
-            "losses": 42,
-            "draws": 14,
-            "penta_WW": 3,
+        "lone_check vs v1": {
+            "wins": 38,
+            "losses": 44,
+            "draws": 38,
+            "penta_WW": 0,
             "penta_WD": 3,
-            "penta_WL": 15,
-            "penta_DD": 2,
+            "penta_WL": 35,
+            "penta_DD": 14,
             "penta_LD": 7,
-            "penta_LL": 10
+            "penta_LL": 1
         }
     }
 }

@@ -21,9 +21,18 @@ build/test_rules: tests/test_rules.cpp $(RULES) $(wildcard src/*.h)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/test_rules.cpp $(RULES) -lpthread
 
+build/test_engine: tests/test_engine.cpp $(SRC) $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ tests/test_engine.cpp $(filter-out src/main.cpp,$(SRC)) -lpthread
+
+build/train: tools/train.cpp src/bitboard.cpp $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) -std=c++20 -O3 -ffast-math -march=$(ARCH) -Wall -Wextra -o $@ tools/train.cpp src/bitboard.cpp -lpthread
+
 .PHONY: test clean
-test: build/test_rules
+test: build/test_rules build/test_engine
 	./build/test_rules
+	./build/test_engine
 
 clean:
 	rm -rf build arbor
