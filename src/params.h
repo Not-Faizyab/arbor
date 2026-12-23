@@ -53,6 +53,12 @@
     X(corr_pawn, 64, 0, 160)              /* correction weights, in 1/1024 */ \
     X(corr_piece, 64, 0, 160)             \
     X(corr_cont, 64, 0, 160)              \
+    X(sure_depth, 3, 1, 20)               /* ask the outcome predictor from this depth on */ \
+    X(sure_skip, 450, 100, 3000)          /* log odds, in 1/100, beyond which its answer is taken as it is */ \
+    X(sure_skip_slope, 25, 0, 200)        /* and how much more is asked per ply */ \
+    X(sure_reduce, 250, 0, 3000)          /* log odds beyond which depth is saved instead */ \
+    X(sure_rate, 400, 0, 2000)            /* 1/1024 ply saved per unit of log odds */ \
+    X(sure_alone, 0, 0, 1)                /* 1: drop the hand-written rules this can replace */ \
     X(corr_latent, 64, 0, 160)            /* likewise, for positions the network sees as alike */ \
     X(policy_tail, 1500, 0, 8000)         /* skip quiet moves once this / 1000 / depth^2 of the probability is left */ \
     X(doubt_middle, 130, 60, 220)         /* centipawns of doubt that leave the margins as they are */ \

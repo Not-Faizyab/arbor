@@ -208,10 +208,9 @@ int Worker::evaluate(const Position& pos, Stack* ss, int ply) {
     int v;
     ss->doubt = 0, ss->latent = -1;
     if (policy::available()) {
-        alignas(64) float summary[nnue::SUMMARY];
-        v = nnue::evaluate(pos, acc, ply, cache, summary);
-        ss->doubt = std::clamp(policy::doubt(pos, summary) / DOUBT_STEP, 1, DOUBT_MAX);
-        ss->latent = policy::signature(summary);
+        v = nnue::evaluate(pos, acc, ply, cache, ss->summary);
+        ss->doubt = std::clamp(policy::doubt(pos, ss->summary) / DOUBT_STEP, 1, DOUBT_MAX);
+        ss->latent = policy::signature(ss->summary);
     } else {
         v = nnue::available() ? nnue::evaluate(pos, acc, ply, cache) : hand_eval(pos);
     }
@@ -389,6 +388,32 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
     return best;
 }
 
+certainty::Question Worker::question(const Position& pos, const Stack* ss, int beta, int depth, int guess, bool improving, bool worsening, bool cut, const TTHit& hit) const {
+    const Color us = pos.stm();
+    certainty::Question q;
+    q.depth = depth, q.lead = std::clamp(guess - beta, -3000, 3000), q.bar = std::clamp(beta, -3000, 3000);
+    q.doubt = ss->doubt * DOUBT_STEP;
+    q.improving = improving, q.opponent_worsening = worsening, q.cut = cut, q.after_null = !(ss - 1)->move, q.hash_move = bool(hit.move);
+    if (hit.score != NO_SCORE) q.hash_lead = std::clamp(hit.score - beta, -3000, 3000), q.hash_depth = hit.depth, q.hash_bound = hit.bound;
+    q.pieces = popcount(pos.colors[us] & ~(pos.types[PAWN] | pos.types[KING]));
+    q.rule50 = pos.rule50;
+    q.attacked = popcount(pos.threats & pos.colors[us] & ~pos.types[PAWN]);
+    q.attacked_by_pawns = popcount(pawns_attack(~us, pos.pieces(~us, PAWN)) & pos.colors[us] & ~pos.types[PAWN]);
+    return q;
+}
+
+#ifdef ARBOR_COLLECT
+// Writes a random sample of questions, and what the search answered, for tools/train_certainty.cpp.
+#include <mutex>
+static FILE* record_file = nullptr;
+static std::mutex record_lock;
+static void write_record(const certainty::Record& r) {
+    std::lock_guard guard(record_lock);
+    if (!record_file) record_file = fopen(getenv("ARBOR_RECORDS"), "wb");
+    fwrite(&r, sizeof r, 1, record_file);
+}
+#endif
+
 template <bool PV>
 int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int depth, int ply, bool cut) {
     if (depth <= 0) return quiesce<PV>(pos, ss, alpha, beta, ply);
@@ -440,14 +465,42 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     (ss + 2)->cutoffs = 0;
     ss->double_ext = root ? 0 : (ss - 1)->double_ext;
 
+#ifdef ARBOR_COLLECT
+    certainty::Record record;
+    bool recording = false;
+    // A sampled position is searched in full, without the shortcuts below, so that its answer is not one of their guesses.
+    if (!PV && !in_check && !excluded && depth <= 16 && !is_mate_score(beta) && record_rng.below(depth <= 2 ? 1200 : depth <= 4 ? 400 : depth <= 7 ? 60 : 8) == 0) {
+        recording = true;
+        int keep = ss->eval;
+        evaluate(pos, ss, ply);
+        ss->eval = keep;
+        certainty::describe(question(pos, ss, beta, depth, guess, improving, opponent_worsening, cut, hit), ss->summary, record.in);
+        record.depth = u8(depth), record.pad = 0, record.nodes = float(nodes());
+        record.pruned = depth <= 9 && guess >= beta && !is_mate_score(guess) && guess - stretch(prm.rfp_mul * depth, ss->doubt, prm.doubt_rfp) + prm.rfp_improving * improving + prm.rfp_worsening * opponent_worsening >= beta ? 1
+                      : depth <= 4 && guess + prm.razor_base + prm.razor_mul * depth * depth < alpha ? 2 : 0;
+    }
+    if (!recording || getenv("ARBOR_NATURAL"))
+#endif
+    // Ask how this search is likely to end. Near-certain answers are taken as they are; likely ones are checked at less depth.
+    if (!PV && !in_check && !excluded && certainty::available() && depth >= prm.sure_depth && !is_mate_score(beta) && !is_mate_score(guess)) {
+        static const float NOTHING[nnue::SUMMARY] = {};
+        const float z = 100 * certainty::ask(question(pos, ss, beta, depth, guess, improving, opponent_worsening, cut, hit), NOTHING);
+        const float bar = float(prm.sure_skip + prm.sure_skip_slope * depth);
+        if (z > bar) return guess >= beta ? (guess + beta) / 2 : beta;
+        if (z < -bar) return std::min(guess, alpha);
+        const float extra = std::fabs(z) - float(prm.sure_reduce);
+        if (extra > 0) depth = std::max(1, depth - int(extra / 100 * float(prm.sure_rate) / 1024));
+    }
+    const bool hand_rules = !certainty::available() || !prm.sure_alone || depth < prm.sure_depth;
+
     if (!PV && !in_check && !excluded) {
         // Far above beta: assume it holds.
-        if (depth <= 9 && guess >= beta && !is_mate_score(beta) && !is_mate_score(guess) &&
+        if (hand_rules && depth <= 9 && guess >= beta && !is_mate_score(beta) && !is_mate_score(guess) &&
             guess - stretch(prm.rfp_mul * depth, ss->doubt, prm.doubt_rfp) + prm.rfp_improving * improving + prm.rfp_worsening * opponent_worsening >= beta)
             return (guess + beta) / 2;
 
         // Far below alpha: only tactics could help.
-        if (depth <= 4 && guess + prm.razor_base + prm.razor_mul * depth * depth < alpha) {
+        if (hand_rules && depth <= 4 && guess + prm.razor_base + prm.razor_mul * depth * depth < alpha) {
             int score = quiesce<false>(pos, ss, alpha, alpha + 1, ply);
             if (score <= alpha || aborted) return score;
         }
@@ -620,6 +673,9 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
         if ((ss - 2)->cont && !prev.is_promo()) nudge((*(ss - 2)->cont)[pos.board[prev.to()]][prev.to()], gain(depth) / 2, HIST_MAX);
     }
 
+#ifdef ARBOR_COLLECT
+    if (recording) record.reached = best >= beta, record.nodes = float(nodes()) - record.nodes, write_record(record);
+#endif
     if (!excluded) {
         const Bound bound = best >= beta ? LOWER : best > start_alpha && PV ? EXACT : UPPER;
         shared.tt.store(hit, pos.key, ply, best_move, best, raw, in_check ? 0 : ss->doubt, depth, bound, was_pv);

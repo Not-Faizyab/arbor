@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "certainty.h"
 #include "nnue.h"
 #include "params.h"
 #include "policy.h"
@@ -42,6 +43,7 @@ struct Stack {
     int eval = NO_SCORE;
     int doubt = 0;  // in steps of DOUBT_STEP; 0 when unknown
     int latent = -1;  // which group the network's middle layer puts this position in, or -1
+    alignas(64) float summary[nnue::SUMMARY];  // the network's last layers, valid when latent >= 0
     int history = 0, reduction = 0, cutoffs = 0, double_ext = 0;
 };
 
@@ -68,6 +70,7 @@ public:
 private:
     friend class MovePicker;
     template <bool PV> int search(const Position& pos, Stack* ss, int alpha, int beta, int depth, int ply, bool cut);
+    certainty::Question question(const Position& pos, const Stack* ss, int beta, int depth, int guess, bool improving, bool worsening, bool cut, const TTHit& hit) const;
     template <bool PV> int quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply);
     int evaluate(const Position& pos, Stack* ss, int ply);
     int stretch(int margin, int doubt, int weight) const;  // widen or narrow a margin by how sure the evaluation is
@@ -101,6 +104,9 @@ private:
     nnue::Accumulator acc[MAX_PLY + 1];
     nnue::Cache cache;
 
+#ifdef ARBOR_COLLECT
+    Rng record_rng{0x5EED};
+#endif
     i16 main_hist[2][2][2][4096];
     i16 noisy_hist[12][64][7];
     i16 pawn_hist[512][12][64];
