@@ -1,10 +1,11 @@
-// Trains the quiet-move predictor (src/policy.h) on top of a finished evaluation network, which stays as it is.
+// Trains the companions (src/policy.h: move and doubt predictors) of a finished evaluation network, which stays as it is.
 //
-// usage: train_policy net=nets/arbor.net out=nets/arbor.policy data=a.bin,b.bin [million=60] [batch=8192] [lr=0.002] [threads=4]
+// usage: train_policy net=nets/arbor.net out=nets/arbor.policy data=a.bin,b.bin [million=60] [batch=8192] [lr=0.002] [threads=4] [scale=330]
 //
 // Each sample must record the quiet move that was played. The network learns to give that move a high probability
 // among all quiet moves of the position.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -143,7 +144,79 @@ void learn(const Params& p, Params* g, const Sample& s, Scratch& scratch, Tally&
         for (int j = 0; j < IN; j++) for (int q = 0; q < PACK; q++) g->dense[k + q][j] += ((float*)dh)[k + q] * in[j];
 }
 
-bool write(const Params& p, const std::string& path) {
+// Fits the doubt predictor: for each output bucket, the logarithm of the expected error as a weighted sum of the
+// evaluation network's last layers. Minimises log(s) + error / s, which is least when s is the mean error.
+struct Doubt { float w[nnue::BUCKETS][nnue::SUMMARY + 1]; };
+
+Doubt fit_doubt(const std::vector<Sample>& data, float scale, int threads) {
+    constexpr int F = nnue::SUMMARY + 1;
+    const size_t n = std::min<size_t>(data.size(), 3000000), held = n / 6;
+    std::vector<std::array<float, F>> x(n);
+    std::vector<float> e(n);
+    std::vector<u8> bucket(n);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; t++)
+        pool.emplace_back([&, t] {
+            Scratch s;
+            for (size_t i = t; i < n; i += threads) {
+                Position p;
+                e[i] = -1;
+                const float want = data[i].score * float(nnue::SCALE) / scale;
+                if (std::fabs(want) > 1000 || !rebuild(data[i], p)) continue;
+                s.acc.ready[0] = s.acc.ready[1] = false;
+                s.acc.dirty = Dirty{};
+                const int got = nnue::evaluate(p, &s.acc, 0, s.cache, x[i].data());
+                x[i][F - 1] = 1;
+                bucket[i] = u8(nnue::output_bucket(popcount(p.occ())));
+                e[i] = std::min(std::fabs(float(got) - want), 800.0f) / 100;
+            }
+        });
+    for (auto& t : pool) t.join();
+
+    Doubt d{}, m{}, v{};
+    for (auto& row : d.w) row[F - 1] = -0.5f;
+    auto expected = [&](size_t i) {
+        float z = 0;
+        for (int k = 0; k < F; k++) z += d.w[bucket[i]][k] * x[i][k];
+        return std::exp(std::clamp(z, -4.0f, 2.0f));
+    };
+    constexpr int EPOCHS = 8, BATCH = 4096;
+    const float steps = float(EPOCHS) * float(n - held) / BATCH;
+    int step = 0;
+    for (int epoch = 0; epoch < EPOCHS; epoch++)
+        for (size_t at = held; at + BATCH <= n; at += BATCH) {
+            Doubt g{};
+            for (size_t i = at; i < at + BATCH; i++) {
+                if (e[i] < 0) continue;
+                const float slope = (1 - e[i] / expected(i)) / BATCH;
+                for (int k = 0; k < F; k++) g.w[bucket[i]][k] += slope * x[i][k];
+            }
+            step++;
+            const float lr = 0.01f * std::max(0.05f, 1 - step / steps);
+            const float c1 = 1 / (1 - std::pow(0.9f, float(step))), c2 = 1 / (1 - std::pow(0.999f, float(step)));
+            for (int b = 0; b < nnue::BUCKETS; b++)
+                for (int k = 0; k < F; k++) {
+                    const float q = g.w[b][k];
+                    m.w[b][k] = 0.9f * m.w[b][k] + 0.1f * q;
+                    v.w[b][k] = 0.999f * v.w[b][k] + 0.001f * q * q;
+                    d.w[b][k] -= lr * m.w[b][k] * c1 / (std::sqrt(v.w[b][k] * c2) + 1e-7f);
+                }
+        }
+    std::vector<std::pair<float, float>> r;
+    for (size_t i = 0; i < held; i++) if (e[i] >= 0) r.push_back({expected(i) * 100, e[i] * 100});
+    std::sort(r.begin(), r.end());
+    printf("doubt on held-out positions, in fifths (predicted / actual mean error in centipawns):");
+    for (int k = 0; k < 5; k++) {
+        const size_t q = r.size() / 5;
+        double a = 0, c = 0;
+        for (size_t i = k * q; i < (k + 1) * q; i++) a += r[i].first, c += r[i].second;
+        printf("  %.0f / %.0f", a / q, c / q);
+    }
+    puts("");
+    return d;
+}
+
+bool write(const Params& p, const Doubt& doubt, const std::string& path) {
     auto net = std::make_unique<policy::Network>();
     for (int k = 0; k < W; k++)
         for (int i = 0; i < 2 * HIDDEN; i++)
@@ -154,6 +227,10 @@ bool write(const Params& p, const std::string& path) {
     std::memcpy(net->to_bias, p.to_bias, sizeof net->to_bias);
     std::memcpy(net->from_bias, p.from_bias, sizeof net->from_bias);
     std::memcpy(net->effect, p.effect, sizeof net->effect);
+    for (int b = 0; b < nnue::BUCKETS; b++) {
+        std::memcpy(net->doubt[b], doubt.w[b], sizeof net->doubt[b]);
+        net->doubt_bias[b] = doubt.w[b][nnue::SUMMARY];
+    }
     return policy::save(*net, path);
 }
 
@@ -169,7 +246,7 @@ std::vector<Sample> read_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::map<std::string, std::string> args = {{"net", ""}, {"out", ""}, {"data", ""}, {"million", "60"}, {"batch", "8192"}, {"lr", "0.002"}, {"threads", "4"}, {"seed", "1"}};
+    std::map<std::string, std::string> args = {{"net", ""}, {"out", ""}, {"data", ""}, {"million", "60"}, {"batch", "8192"}, {"lr", "0.002"}, {"threads", "4"}, {"seed", "1"}, {"scale", "330"}};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -194,6 +271,8 @@ int main(int argc, char** argv) {
     const size_t keep = std::min<size_t>(200000, data.size() / 10);
     const std::vector<Sample> held(data.end() - keep, data.end());
     data.resize(data.size() - keep);
+    const Doubt doubt = fit_doubt(data, std::stof(args["scale"]), threads);
+    fflush(stdout);
 
     auto p = std::make_unique<Params>(), m = std::make_unique<Params>(), v = std::make_unique<Params>();
     for (auto* x : {p.get(), m.get(), v.get()}) std::memset((void*)x, 0, sizeof *x);
@@ -260,7 +339,7 @@ int main(int argc, char** argv) {
             report("held out", validate());
             printf(", %.0fk/s\n", step * batch / s / 1000);
             fflush(stdout);
-            if (!write(*p, args["out"])) return fprintf(stderr, "cannot write %s\n", args["out"].c_str()), 1;
+            if (!write(*p, doubt, args["out"])) return fprintf(stderr, "cannot write %s\n", args["out"].c_str()), 1;
         }
     }
 }

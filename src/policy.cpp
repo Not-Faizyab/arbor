@@ -56,6 +56,15 @@ bool save(const Network& from, const std::string& path) {
     return bool(out);
 }
 
+int doubt(const Position& pos, const float* summary) {
+    const int b = nnue::output_bucket(popcount(pos.occ()));
+    float part[8] = {};
+    for (int i = 0; i < nnue::SUMMARY; i += 8)
+        for (int k = 0; k < 8; k++) part[k] += summary[i + k] * net.doubt[b][i + k];
+    const float z = ((part[0] + part[4]) + (part[1] + part[5])) + ((part[2] + part[6]) + (part[3] + part[7])) + net.doubt_bias[b];
+    return int(100 * std::exp(std::clamp(z, -4.0f, 2.0f)));
+}
+
 void score(const Position& pos, nnue::Accumulator* stack, int ply, nnue::Cache& cache, const MoveList& moves, float* out) {
     typedef float F __attribute__((vector_size(64), may_alias));
     constexpr int W = WIDTH / 16;

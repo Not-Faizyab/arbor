@@ -11,8 +11,10 @@ first=$1 last=$2
 : "${GEN_SECONDS:=1200}" "${NODES:=1500}" "${MILLION:=60}" "${KEEP:=4}" "${WDL:=0}" "${LR:=0.001}"
 : "${MATCH_ROUNDS:=150}" "${MATCH_NODES:=15000}" "${THREADS:=4}"
 mkdir -p data nets build
-make build/train > /dev/null
-make EXE=build/arbor-loop NET= build/arbor-loop > /dev/null
+# The self-play network is smaller than the default one.
+size="-DARBOR_HIDDEN=256 -DARBOR_REGIONS=1"
+make -B EXTRA="$size" build/train > /dev/null
+make EXTRA="$size" EXE=build/arbor-loop NET= POLICY= build/arbor-loop > /dev/null
 best=nets/selfplay.net
 
 for ((k = first; k <= last; k++)); do

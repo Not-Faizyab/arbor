@@ -26,10 +26,12 @@ struct TTHit {
     int score = NO_SCORE, eval = NO_SCORE, depth = -1;
     Bound bound = NONE;
     bool pv = false;
+    int doubt = 0;  // how far off the evaluation is likely to be, in steps of DOUBT_STEP
 };
+constexpr int DOUBT_STEP = 12, DOUBT_MAX = 31;
 
 class TT {
-    struct alignas(32) Bucket { TTEntry e[3]; u16 pad; };
+    struct alignas(32) Bucket { TTEntry e[3]; u16 doubts; };  // five bits of doubt for each entry
     static_assert(sizeof(Bucket) == 32);
     Block<Bucket> table;
     size_t buckets = 0;
@@ -55,6 +57,7 @@ public:
             if (e.key == u16(key) && e.depth) {
                 h.found = true, h.slot = &e;
                 h.move = Move(e.move), h.eval = e.eval, h.depth = e.depth - 1, h.bound = e.bound(), h.pv = e.pv();
+                h.doubt = (b.doubts >> (5 * (&e - b.e))) & 31;
                 h.score = e.score;
                 if (h.bound == NONE) h.score = NO_SCORE;
                 else if (h.score >= MATE_BOUND) h.score -= ply;
@@ -67,7 +70,7 @@ public:
         return h;
     }
 
-    void store(const TTHit& h, u64 key, int ply, Move m, int score, int eval, int depth, Bound bound, bool pv) {
+    void store(const TTHit& h, u64 key, int ply, Move m, int score, int eval, int doubt, int depth, Bound bound, bool pv) {
         TTEntry& e = *h.slot;
         bool same = e.key == u16(key);
         if (m || !same) e.move = m.v;
@@ -75,6 +78,9 @@ public:
         if (score != NO_SCORE) score = score >= MATE_BOUND ? score + ply : score <= -MATE_BOUND ? score - ply : score;
         e.key = u16(key), e.score = i16(score), e.eval = i16(eval), e.depth = u8(std::max(depth, 0) + 1);
         e.info = u8(bound | (pv << 2) | (gen << 3));
+        Bucket& b = *reinterpret_cast<Bucket*>(reinterpret_cast<uintptr_t>(&e) & ~uintptr_t(sizeof(Bucket) - 1));
+        const int shift = 5 * int(&e - b.e);
+        b.doubts = u16((b.doubts & ~(31 << shift)) | (doubt << shift));
     }
 
     int permill_full() const {

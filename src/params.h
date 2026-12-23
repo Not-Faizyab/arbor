@@ -53,6 +53,11 @@
     X(corr_pawn, 64, 0, 160)              /* correction weights, in 1/1024 */ \
     X(corr_piece, 64, 0, 160)             \
     X(corr_cont, 64, 0, 160)              \
+    X(doubt_middle, 130, 60, 220)         /* centipawns of doubt that leave the margins as they are */ \
+    X(doubt_rfp, 400, 0, 1024)            /* how much doubt stretches each margin, in 1/1024 */ \
+    X(doubt_futility, 400, 0, 1024)       \
+    X(doubt_qs, 400, 0, 1024)             \
+    X(doubt_lmr, 200, 0, 1000)            /* depth kept when in doubt, in 1/1024 ply */ \
     X(policy_depth, 4, 1, 8)              /* where the move predictor is worth its time */ \
     X(policy_order, 7000, 0, 16000)       /* weight in move ordering, per unit of log probability */ \
     X(policy_reduce, 450, 0, 900)         /* depth given or taken, in 1/1024 ply per unit */ \

@@ -10,10 +10,10 @@
 #include "position.h"
 
 #ifndef ARBOR_HIDDEN
-#define ARBOR_HIDDEN 256
+#define ARBOR_HIDDEN 768
 #endif
 #ifndef ARBOR_REGIONS
-#define ARBOR_REGIONS 1
+#define ARBOR_REGIONS 4
 #endif
 
 namespace nnue {
@@ -83,12 +83,14 @@ void init();                              // use the network built into the prog
 bool load(const std::string& path);       // an empty path or "hand" selects the hand-written evaluation
 bool save(const Network& net, const std::string& path);
 bool read(Network& net, const std::string& path);
-int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache);
+// `summary`, if given, receives what the last small layer worked from: SUMMARY numbers from 0 to 1.
+constexpr int SUMMARY = 2 * L1 + L2;
+int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache, float* summary = nullptr);
 
 // The first layer's output for this position, side to move first: 2 * HIDDEN numbers from 0 to QACT.
 void activations(const Position& pos, Accumulator* stack, int ply, Cache& cache, u8* out);
 // One small integer layer on top of that: 16 sums.
 void dense_sums(const u8* in, const i8 (*weights)[L1 * 4], i32* out);
-u64 fingerprint();  // identifies the first layer, which other networks may be built on
+u64 fingerprint();  // identifies the network, which others may be built on
 
 }  // namespace nnue

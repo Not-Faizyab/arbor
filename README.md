@@ -7,7 +7,11 @@ The default network `nets/arbor.net` is trained by Arbor's own trainer on public
 [Leela Chess Zero](https://lczero.org) project, as published in
 [official-stockfish/master-binpacks](https://huggingface.co/datasets/official-stockfish/master-binpacks) under the
 [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). `nets/selfplay.net` is trained only on games
-Arbor played against itself.
+Arbor played against itself. It is a smaller network, so it needs its own build:
+
+```bash
+make clean && make NET=nets/selfplay.net POLICY= EXTRA="-DARBOR_HIDDEN=256 -DARBOR_REGIONS=1"
+```
 
 ## Use it
 
@@ -27,24 +31,26 @@ Measured on 4 cores of a 2.1 GHz cloud machine, one thread per engine, from unba
 
 | Opponent | Games | Won | Drawn | Lost | Score |
 |---|---|---|---|---|---|
-| Stockfish 19 with 1/100 of the thinking time (800 positions a move against 200,000) | 60 | 54 | 4 | 2 | 93% |
-| Stockfish 19 limited to a rating of 3000, 1 second + 0.01 a move | 80 | 25 | 12 | 43 | 39% |
+| Stockfish 19 at full strength, equal time, 1 second + 0.01 a move | 80 | 4 | 15 | 61 | 14% |
+| Stockfish 19 with about 1/30 of the thinking time (2,700 positions a move against 100,000) | 32 | 28 | 4 | 0 | 94% |
 
-The aim is to keep beating Stockfish while shrinking its handicap.
+The aim is to beat Stockfish at full strength. These are short matches, so the scores are rough.
 
 ## How it works
 
 - **Board** (`position`, `movegen`, `bitboard`): bitboards, strictly legal move generation, copy instead of undo.
 - **Search** (`search`, `tt`): principal variation search with a shared hash table, null-move and futility pruning,
   late move reductions, singular extensions, and move ordering learned from history. Threads share the hash table.
-- **Network** (`nnue`): 768 inputs per side, mirrored by king side, 256 hidden units per side, then small layers of 16
-  and 32 chosen by piece count. The first layer is updated move by move instead of recomputed. Building with
-  `EXTRA="-DARBOR_HIDDEN=768 -DARBOR_REGIONS=4"` gives a wider network with separate weights by king position.
+- **Network** (`nnue`): 768 inputs per side for each of 4 king regions, mirrored by king side, 768 hidden units per
+  side, then small layers of 16 and 32 chosen by piece count. The first layer is updated move by move.
 - **Move predictor** (`policy`, `tools/train_policy.cpp`): guesses the best quiet move from the evaluation network's
   own first layer, so it costs little. It orders moves, and spends search depth by -log(probability) as in
   [Enhanced Realization Probability Search](https://dke.maastrichtuniversity.nl/m.winands/documents/ERPS.pdf)
   (Winands and Bjornsson). [Giraffe](https://arxiv.org/abs/1509.01549) (Lai) used a separate network for the same purpose.
-  On the wide network it gained 29 +- 19 Elo over 600 games at 1 second + 0.01.
+  It gained 29 +- 19 Elo over 600 games at 1 second + 0.01.
+- **Doubt predictor** (`policy`): guesses how far off the evaluation is likely to be, from the evaluation network's last
+  layers. Pruning margins shrink where the evaluation can be trusted and widen where it cannot. On held-out positions
+  the surest fifth is off by 31 centipawns on average and the least sure by 233.
 - **Tuning** (`params.h`, `tools/tune.cpp`): the numbers in the search can be tuned by self-play.
 - **Hand-written evaluation** (`eval`): used to play the very first training games, and when no network is loaded.
 - **Learning from itself** (`datagen`, `tools/improve.sh`): play games, train on the scores the search gave, and keep

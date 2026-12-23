@@ -40,6 +40,7 @@ struct Stack {
     PieceTo* cont = nullptr;  // continuation history of the move made here
     PieceTo* cont_corr = nullptr;
     int eval = NO_SCORE;
+    int doubt = 0;  // in steps of DOUBT_STEP; 0 when unknown
     int history = 0, reduction = 0, cutoffs = 0, double_ext = 0;
 };
 
@@ -67,7 +68,8 @@ private:
     friend class MovePicker;
     template <bool PV> int search(const Position& pos, Stack* ss, int alpha, int beta, int depth, int ply, bool cut);
     template <bool PV> int quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply);
-    int evaluate(const Position& pos, int ply);
+    int evaluate(const Position& pos, int ply, int& doubt);
+    int stretch(int margin, int doubt, int weight) const;  // widen or narrow a margin by how sure the evaluation is
     void build_reductions();
     int gain(int depth) const;     // history bonus for a move that worked
     int penalty(int depth) const;  // and for one that did not

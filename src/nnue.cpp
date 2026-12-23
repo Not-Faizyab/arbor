@@ -250,12 +250,12 @@ void activations(const Position& pos, Accumulator* stack, int ply, Cache& cache,
 
 u64 fingerprint() {
     u64 h = 0;
-    const u64* w = (const u64*)net.feature;
-    for (size_t i = 0; i < sizeof net.feature / 8; i++) h = (h ^ w[i]) * 0x100000001B3ull;
+    const u64* w = (const u64*)&net;
+    for (size_t i = 0; i < sizeof net / 8; i++) h = (h ^ w[i]) * 0x100000001B3ull;
     return h;
 }
 
-int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
+int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache, float* summary) {
     const int b = output_bucket(popcount(pos.occ()));
     alignas(64) u8 in[2 * HIDDEN];
     alignas(64) i32 sums[L1];
@@ -273,12 +273,14 @@ int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache) {
     for (int i = 0; i < 2 * L1; i++)
         for (int k = 0; k < L2 / 16; k++) sum2[k] += a1[i] * ((const F*)net.dense2[b][i])[k];
     std::memcpy(z2, sum2, sizeof z2);
+    if (summary) std::memcpy(summary, a1, sizeof a1);
     // Eight running sums in a fixed order, so that every machine rounds alike.
     float part[8] = {};
     for (int k = 0; k < L2; k += 8)
         for (int i = 0; i < 8; i++) {
             const float c = std::min(std::max(z2[k + i], 0.0f), 1.0f);
             part[i] += c * c * net.dense3[b][k + i];
+            if (summary) summary[2 * L1 + k + i] = c * c;
         }
     const float deep = ((part[0] + part[4]) + (part[1] + part[5])) + ((part[2] + part[6]) + (part[3] + part[7]));
     return int((z1[0] + deep + net.bias3[b]) * SCALE);

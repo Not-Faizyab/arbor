@@ -200,9 +200,23 @@ void Worker::clear() {
     std::memset(piece_corr, 0, sizeof piece_corr);
 }
 
-int Worker::evaluate(const Position& pos, int ply) {
-    int v = nnue::available() ? nnue::evaluate(pos, acc, ply, cache) : hand_eval(pos);
+int Worker::evaluate(const Position& pos, int ply, int& doubt) {
+    int v;
+    doubt = 0;
+    if (policy::available()) {
+        alignas(64) float summary[nnue::SUMMARY];
+        v = nnue::evaluate(pos, acc, ply, cache, summary);
+        doubt = std::clamp(policy::doubt(pos, summary) / DOUBT_STEP, 1, DOUBT_MAX);
+    } else {
+        v = nnue::available() ? nnue::evaluate(pos, acc, ply, cache) : hand_eval(pos);
+    }
     return std::clamp(v, -MATE_BOUND + 1, MATE_BOUND - 1);
+}
+
+int Worker::stretch(int margin, int doubt, int weight) const {
+    if (!doubt) return margin;
+    const int off = (doubt * DOUBT_STEP + DOUBT_STEP / 2 - prm.doubt_middle) * 1024 / prm.doubt_middle;
+    return margin * std::max(128, 1024 + off * weight / 1024) / 1024;
 }
 
 // Shift the raw evaluation by how wrong it has been in similar positions, and fade it as the 50-move rule nears.
@@ -305,7 +319,7 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
     if (out_of_time()) return 0;
     if (is_draw(pos, ply)) return 0;
     const bool in_check = pos.in_check();
-    if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply);
+    if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply, ss->doubt);
 
     TTHit hit = shared.tt.probe(pos.key, ply);
     const bool was_pv = PV || hit.pv;
@@ -316,16 +330,17 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
         best = mated_in(ply);
         ss->eval = NO_SCORE;
     } else {
-        raw = hit.found && hit.eval != NO_SCORE ? hit.eval : evaluate(pos, ply);
+        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt;
+        else raw = evaluate(pos, ply, ss->doubt);
         best = ss->eval = correct(pos, ss, raw);
         if (hit.score != NO_SCORE && !is_mate_score(hit.score) && (hit.bound & (hit.score > best ? LOWER : UPPER))) best = hit.score;
         if (best >= beta) {
             if (!is_mate_score(best) && !is_mate_score(beta)) best = (best + beta) / 2;
-            if (!hit.found) shared.tt.store(hit, pos.key, ply, NULL_MOVE, NO_SCORE, raw, 0, NONE, was_pv);
+            if (!hit.found) shared.tt.store(hit, pos.key, ply, NULL_MOVE, NO_SCORE, raw, ss->doubt, 0, NONE, was_pv);
             return best;
         }
         alpha = std::max(alpha, best);
-        futility = ss->eval + prm.qs_futility;
+        futility = ss->eval + stretch(prm.qs_futility, ss->doubt, prm.doubt_qs);
     }
 
     const int start_alpha = alpha;
@@ -363,7 +378,7 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
     if (in_check && !tried && best <= -MATE_BOUND) return mated_in(ply);
 
     Bound bound = best >= beta ? LOWER : best > start_alpha && PV ? EXACT : UPPER;
-    shared.tt.store(hit, pos.key, ply, best_move, best, raw, 0, bound, was_pv);
+    shared.tt.store(hit, pos.key, ply, best_move, best, raw, in_check ? 0 : ss->doubt, 0, bound, was_pv);
     return best;
 }
 
@@ -376,7 +391,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
 
     if (!root) {
         if (is_draw(pos, ply)) return 1 - int(nodes() & 2);
-        if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply);
+        if (ply >= MAX_PLY - 2) return in_check ? 0 : evaluate(pos, ply, ss->doubt);
         alpha = std::max(alpha, mated_in(ply));
         beta = std::min(beta, -mated_in(ply + 1));
         if (alpha >= beta) return alpha;
@@ -400,9 +415,10 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     } else if (excluded) {
         raw = guess = ss->eval;
     } else {
-        raw = hit.found && hit.eval != NO_SCORE ? hit.eval : evaluate(pos, ply);
+        if (hit.found && hit.eval != NO_SCORE) raw = hit.eval, ss->doubt = hit.doubt;
+        else raw = evaluate(pos, ply, ss->doubt);
         guess = ss->eval = correct(pos, ss, raw);
-        if (!hit.found) shared.tt.store(hit, pos.key, ply, NULL_MOVE, NO_SCORE, raw, 0, NONE, was_pv);
+        if (!hit.found) shared.tt.store(hit, pos.key, ply, NULL_MOVE, NO_SCORE, raw, ss->doubt, 0, NONE, was_pv);
         if (hit.score != NO_SCORE && !is_mate_score(hit.score) && (hit.bound & (hit.score > guess ? LOWER : UPPER))) guess = hit.score;
     }
     bool improving = false;
@@ -420,7 +436,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     if (!PV && !in_check && !excluded) {
         // Far above beta: assume it holds.
         if (depth <= 9 && guess >= beta && !is_mate_score(beta) && !is_mate_score(guess) &&
-            guess - prm.rfp_mul * depth + prm.rfp_improving * improving + prm.rfp_worsening * opponent_worsening >= beta)
+            guess - stretch(prm.rfp_mul * depth, ss->doubt, prm.doubt_rfp) + prm.rfp_improving * improving + prm.rfp_worsening * opponent_worsening >= beta)
             return (guess + beta) / 2;
 
         // Far below alpha: only tactics could help.
@@ -458,7 +474,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
                 if (score >= high) score = -search<false>(next, ss + 1, -high, -high + 1, depth - 4, ply + 1, !cut);
                 if (aborted) return 0;
                 if (score >= high) {
-                    shared.tt.store(hit, pos.key, ply, m, score, raw, depth - 3, LOWER, was_pv);
+                    shared.tt.store(hit, pos.key, ply, m, score, raw, ss->doubt, depth - 3, LOWER, was_pv);
                     return is_mate_score(score) ? score : score - (high - beta);
                 }
             }
@@ -489,7 +505,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
             const int reduced = std::max(0, depth - base_r / 1024 + history / prm.prune_hist_div);
             if (!noisy) {
                 if (tried * 1024 > (prm.lmp_base + prm.lmp_mul * depth * depth) / (2 - improving)) skip_quiets = true;
-                if (!in_check && reduced <= 9 && ss->eval + prm.futility_base + prm.futility_mul * reduced <= alpha) skip_quiets = true;
+                if (!in_check && reduced <= 9 && ss->eval + stretch(prm.futility_base + prm.futility_mul * reduced, ss->doubt, prm.doubt_futility) <= alpha) skip_quiets = true;
                 if (depth <= 5 && history < -prm.hist_prune * depth) continue;
                 if (!pos.see_ge(m, -prm.see_quiet * reduced * reduced)) continue;
             } else if (depth <= 9 && !pos.see_ge(m, -prm.see_noisy * depth - history / prm.see_hist)) {
@@ -533,6 +549,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
             r += (hash_noisy && !noisy) * prm.lmr_hash_noisy;
             r += ((ss + 1)->cutoffs > 2) * prm.lmr_cutoffs;
             r -= next.in_check() * prm.lmr_check;
+            if (!in_check && ss->doubt) r -= stretch(1024, ss->doubt, prm.doubt_lmr) - 1024;
             r -= history * 1024 / (noisy ? prm.lmr_hist_noisy : prm.lmr_hist_quiet);
             const int d = std::clamp(full - r / 1024, 1, std::max(1, full + PV));
             score = -search<false>(next, ss + 1, -alpha - 1, -alpha, d, ply + 1, true);
@@ -597,7 +614,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
 
     if (!excluded) {
         const Bound bound = best >= beta ? LOWER : best > start_alpha && PV ? EXACT : UPPER;
-        shared.tt.store(hit, pos.key, ply, best_move, best, raw, depth, bound, was_pv);
+        shared.tt.store(hit, pos.key, ply, best_move, best, raw, in_check ? 0 : ss->doubt, depth, bound, was_pv);
         if (!in_check && (!best_move || !pos.is_noisy(best_move)) && !is_mate_score(best) && !(bound == LOWER && best <= ss->eval) && !(bound == UPPER && best >= ss->eval))
             learn_correction(pos, ss, best - ss->eval, depth);
     }

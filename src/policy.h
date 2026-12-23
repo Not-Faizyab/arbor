@@ -1,8 +1,11 @@
-// Predicts which quiet move is best, from the evaluation network's own first layer.
+// Two companions to the evaluation network, both built on what it has already computed.
 //
-// That layer is already computed for the evaluation, so a prediction costs one small integer layer per position and
+// The move predictor guesses which quiet move is best, from the network's first layer. That layer is already computed for the evaluation, so a prediction costs one small integer layer per position and
 // a short dot product per move. The search uses it to order quiet moves and to set how deeply each is searched:
 // following Enhanced Realization Probability Search (Winands and Bjornsson), depth is spent by -log(probability).
+//
+// The doubt predictor guesses, from the network's last layers, how far off the evaluation is likely to be. The search
+// prunes boldly where the evaluation can be trusted and carefully where it cannot.
 #pragma once
 #include <string>
 
@@ -12,7 +15,7 @@
 namespace policy {
 
 constexpr int WIDTH = 64;  // numbers that describe the position to the move scores
-constexpr u32 MAGIC = 0x324C4F50;  // "POL2"
+constexpr u32 MAGIC = 0x334C4F50;  // "POL3"
 constexpr int EFFECTS = 256;       // kinds of thing a move can do, per piece type
 
 // What a move does at once: what it flees, what it walks into, whether it gives check or attacks something bigger.
@@ -57,6 +60,7 @@ struct Network {
     alignas(64) float from[6][64][WIDTH];
     float to_bias[6][64], from_bias[6][64];
     float effect[6][EFFECTS];
+    float doubt[nnue::BUCKETS][nnue::SUMMARY], doubt_bias[nnue::BUCKETS];
 };
 
 bool available();
@@ -66,5 +70,8 @@ bool save(const Network& net, const std::string& path);
 
 // For each move, the natural logarithm of its probability times the number of moves: 0 means no better than chance.
 void score(const Position& pos, nnue::Accumulator* stack, int ply, nnue::Cache& cache, const MoveList& moves, float* out);
+
+// The likely size of the evaluation's error in centipawns, from the summary that nnue::evaluate gives.
+int doubt(const Position& pos, const float* summary);
 
 }  // namespace policy

@@ -81,6 +81,8 @@ static void move_predictor() {
     fill(&net->to_bias[0][0], 6 * 64);
     fill(&net->from_bias[0][0], 6 * 64);
     fill(&net->effect[0][0], 6 * policy::EFFECTS);
+    fill(&net->doubt[0][0], nnue::BUCKETS * nnue::SUMMARY);
+    fill(net->doubt_bias, nnue::BUCKETS);
     const char* path = "build/random_test.policy";
     CHECK(policy::save(*net, path) && policy::load(path), "cannot save and load a move predictor");
 
