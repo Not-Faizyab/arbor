@@ -2,9 +2,8 @@
 #pragma once
 #include <algorithm>
 #include <cstring>
-#include <thread>
-#include <vector>
 
+#include "memory.h"
 #include "types.h"
 
 enum Bound : u8 { NONE = 0, UPPER = 1, LOWER = 2, EXACT = 3 };
@@ -32,19 +31,20 @@ struct TTHit {
 class TT {
     struct alignas(32) Bucket { TTEntry e[3]; u16 pad; };
     static_assert(sizeof(Bucket) == 32);
-    std::vector<Bucket> table;
+    Block<Bucket> table;
+    size_t buckets = 0;
     u8 gen = 0;
 
-    Bucket& bucket(u64 key) { return table[size_t((unsigned __int128)key * table.size() >> 64)]; }
+    Bucket& bucket(u64 key) { return table.get()[size_t((unsigned __int128)key * buckets >> 64)]; }
 
 public:
     explicit TT(size_t mb = 16) { resize(mb); }
     void resize(size_t mb) {
-        table.clear();
-        table.shrink_to_fit();
-        table.resize(mb * 1024 * 1024 / sizeof(Bucket));
+        table.reset();  // free the old one first
+        buckets = mb * 1024 * 1024 / sizeof(Bucket);
+        table = allocate_block<Bucket>(buckets);
     }
-    void clear() { std::memset(static_cast<void*>(table.data()), 0, table.size() * sizeof(Bucket)); gen = 0; }
+    void clear() { std::memset(static_cast<void*>(table.get()), 0, buckets * sizeof(Bucket)); gen = 0; }
     void new_search() { gen = (gen + 1) & 31; }
     void prefetch(u64 key) { __builtin_prefetch(&bucket(key)); }
 
@@ -79,7 +79,7 @@ public:
 
     int permill_full() const {
         int n = 0;
-        for (int i = 0; i < 1000; i++) n += table[i].e[0].info & 3 && table[i].e[0].age(gen) == 0;
+        for (int i = 0; i < 1000; i++) n += table.get()[i].e[0].info & 3 && table.get()[i].e[0].age(gen) == 0;
         return n;
     }
 };

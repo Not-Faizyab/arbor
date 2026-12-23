@@ -11,6 +11,8 @@
 #include <immintrin.h>
 #endif
 
+#include "memory.h"
+
 #ifdef ARBOR_NET
 __asm__(".section .rodata\n.balign 64\n.global arbor_net_data\narbor_net_data:\n.incbin \"" ARBOR_NET "\"\n"
         ".global arbor_net_end\narbor_net_end:\n.byte 0\n.previous\n");
@@ -20,7 +22,8 @@ extern "C" const unsigned char arbor_net_data[], arbor_net_end[];
 namespace nnue {
 namespace {
 
-Network net;
+const Block<Network> storage = allocate_block<Network>();
+Network& net = *storage;
 bool loaded = false;
 
 template <class N, class F>
