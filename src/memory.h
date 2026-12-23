@@ -3,11 +3,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
 
+#if defined(_WIN32)
+#include <malloc.h>
+inline void* aligned_block(size_t align, size_t bytes) { return _aligned_malloc(bytes, align); }
+struct FreeBlock { void operator()(void* p) const { _aligned_free(p); } };
+#else
+inline void* aligned_block(size_t align, size_t bytes) { return std::aligned_alloc(align, bytes); }
 struct FreeBlock { void operator()(void* p) const { std::free(p); } };
+#endif
 template <class T>
 using Block = std::unique_ptr<T, FreeBlock>;
 
@@ -16,7 +24,7 @@ template <class T>
 Block<T> allocate_block(size_t count = 1) {
     constexpr size_t PAGE = 2 * 1024 * 1024;
     const size_t bytes = (count * sizeof(T) + PAGE - 1) / PAGE * PAGE;
-    void* p = std::aligned_alloc(PAGE, bytes);
+    void* p = aligned_block(PAGE, bytes);
     if (!p) throw std::bad_alloc();
 #if defined(__linux__)
     madvise(p, bytes, MADV_HUGEPAGE);

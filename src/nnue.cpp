@@ -14,8 +14,9 @@
 #include "memory.h"
 
 #ifdef ARBOR_NET
-__asm__(".section .rodata\n.balign 64\n.global arbor_net_data\narbor_net_data:\n.incbin \"" ARBOR_NET "\"\n"
-        ".global arbor_net_end\narbor_net_end:\n.byte 0\n.previous\n");
+#include "embed.h"
+__asm__(ARBOR_DATA_SECTION ".balign 64\n.global arbor_net_data\narbor_net_data:\n.incbin \"" ARBOR_NET "\"\n"
+        ".global arbor_net_end\narbor_net_end:\n.byte 0\n" ARBOR_CODE_SECTION);
 extern "C" const unsigned char arbor_net_data[], arbor_net_end[];
 #endif
 

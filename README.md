@@ -25,6 +25,12 @@ Options: `Hash`, `Threads`, `Move Overhead`, and `EvalFile` (a network file, or 
 
 `make` builds for the machine it runs on. Use `make ARCH=x86-64-v3` for a program that runs on most PCs since 2013.
 
+On Windows with MSYS2, from Git Bash:
+
+```bash
+g++ -std=c++20 -O3 -march=native -ffp-contract=off -DNDEBUG -DARBOR_VERSION='"0.1"' -DARBOR_NET='"nets/arbor.net"' -DARBOR_POLICY='"nets/arbor.policy"' -Wa,-muse-unaligned-vector-move -static -Wl,--stack,16777216 -o arbor.exe src/*.cpp
+```
+
 ## Strength
 
 Measured on 4 cores of a 2.1 GHz cloud machine, one thread per engine, from unbalanced openings played with both colours.

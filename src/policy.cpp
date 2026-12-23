@@ -8,8 +8,9 @@
 #include <vector>
 
 #ifdef ARBOR_POLICY
-__asm__(".section .rodata\n.balign 64\n.global arbor_policy_data\narbor_policy_data:\n.incbin \"" ARBOR_POLICY "\"\n"
-        ".global arbor_policy_end\narbor_policy_end:\n.byte 0\n.previous\n");
+#include "embed.h"
+__asm__(ARBOR_DATA_SECTION ".balign 64\n.global arbor_policy_data\narbor_policy_data:\n.incbin \"" ARBOR_POLICY "\"\n"
+        ".global arbor_policy_end\narbor_policy_end:\n.byte 0\n" ARBOR_CODE_SECTION);
 extern "C" const unsigned char arbor_policy_data[], arbor_policy_end[];
 #endif
 
