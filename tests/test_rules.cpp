@@ -107,6 +107,7 @@ int main() {
 
     random_games(300);
     CHECK(!Position::from_fen("8/8/8/8/8/8/8/8 w - - 0 1"), "accepted a board with no kings");
+    CHECK(!Position::from_fen("rnbqkbnr/pppppppp/8/8/7p/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"), "accepted 17 black men");
     CHECK(!Position::from_fen("4k3/8/8/8/8/8/8/4R1K b - - 0 1"), "accepted a short rank");
     CHECK(!Position::from_fen("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1"), "accepted a capturable king");
     puts(failures ? "FAILED" : "all rules tests passed");

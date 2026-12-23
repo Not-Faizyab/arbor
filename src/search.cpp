@@ -9,25 +9,13 @@
 
 namespace {
 
-int LMR[2][64][64];  // reductions in 1/1024 ply, indexed by noisy
-
 constexpr int HIST_MAX = 16384, CORR_MAX = 1024;
 
 void nudge(i16& h, int bonus, int max) { h = i16(h + bonus - h * std::abs(bonus) / max); }
-int gain(int depth) { return std::min(170 * depth - 90, 1900); }
-int penalty(int depth) { return -std::min(190 * depth - 60, 1700); }
 
 constexpr int mated_in(int ply) { return -MATE + ply; }
 
 }  // namespace
-
-void init_search() {
-    for (int d = 1; d < 64; d++)
-        for (int m = 1; m < 64; m++) {
-            LMR[0][d][m] = int(1024 * (0.85 + std::log(d) * std::log(m) / 2.1));
-            LMR[1][d][m] = int(1024 * (0.10 + std::log(d) * std::log(m) / 3.2));
-        }
-}
 
 void Shared::begin(const Limits& l, Color stm, int overhead_ms) {
     limits = l;
@@ -106,7 +94,7 @@ public:
                     Move m = best_next();
                     int s = score[at - 1];
                     if (m == hash) continue;
-                    if (!pos.see_ge(m, noisy_only ? threshold : -s / 40)) {
+                    if (!pos.see_ge(m, noisy_only ? threshold : -s / w.prm.good_noisy_div)) {
                         if (!noisy_only) bad[bad_size++] = m;
                         continue;
                     }
@@ -166,7 +154,22 @@ public:
     }
 };
 
-Worker::Worker(Shared& s, int id_) : shared(s), id(id_) { clear(); }
+Worker::Worker(Shared& s, int id_) : shared(s), id(id_) {
+    build_reductions();
+    clear();
+}
+
+void Worker::build_reductions() {
+    for (int d = 1; d < 64; d++)
+        for (int m = 1; m < 64; m++) {
+            const double x = std::log(d) * std::log(m);
+            reductions[0][d][m] = int(prm.lmr_quiet_base + prm.lmr_quiet_slope * x);
+            reductions[1][d][m] = int(prm.lmr_noisy_base + prm.lmr_noisy_slope * x);
+        }
+}
+
+int Worker::gain(int depth) const { return std::min(prm.gain_mul * depth - 90, prm.gain_max); }
+int Worker::penalty(int depth) const { return -std::min(prm.loss_mul * depth - 60, prm.loss_max); }
 
 void Worker::clear() {
     std::memset(main_hist, 0, sizeof main_hist);
@@ -179,20 +182,20 @@ void Worker::clear() {
 }
 
 int Worker::evaluate(const Position& pos, int ply) {
-    int v = nnue::available() ? nnue::evaluate(pos, acc, ply) : hand_eval(pos);
+    int v = nnue::available() ? nnue::evaluate(pos, acc, ply, cache) : hand_eval(pos);
     return std::clamp(v, -MATE_BOUND + 1, MATE_BOUND - 1);
 }
 
 // Shift the raw evaluation by how wrong it has been in similar positions, and fade it as the 50-move rule nears.
 int Worker::correct(const Position& pos, const Stack* ss, int raw) const {
     Color us = pos.stm();
-    int c = 2 * pawn_corr[us][pos.pawn_key & 16383] + 2 * piece_corr[us][WHITE][pos.non_pawn_key[WHITE] & 16383] +
-            2 * piece_corr[us][BLACK][pos.non_pawn_key[BLACK] & 16383];
+    int c = prm.corr_pawn * pawn_corr[us][pos.pawn_key & 16383] +
+            prm.corr_piece * (piece_corr[us][WHITE][pos.non_pawn_key[WHITE] & 16383] + piece_corr[us][BLACK][pos.non_pawn_key[BLACK] & 16383]);
     if ((ss - 1)->move && (ss - 2)->cont_corr) {
         Move m = (ss - 1)->move;
-        c += 2 * (*(ss - 2)->cont_corr)[pos.board[m.to()]][m.to()];
+        c += prm.corr_cont * (*(ss - 2)->cont_corr)[pos.board[m.to()]][m.to()];
     }
-    int v = raw * (220 - pos.rule50) / 220 + c / 32;
+    int v = raw * (220 - pos.rule50) / 220 + c / 1024;
     return std::clamp(v, -MATE_BOUND + 1, MATE_BOUND - 1);
 }
 
@@ -303,12 +306,12 @@ int Worker::quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply
             return best;
         }
         alpha = std::max(alpha, best);
-        futility = ss->eval + 140;
+        futility = ss->eval + prm.qs_futility;
     }
 
     const int start_alpha = alpha;
     Move best_move{};
-    MovePicker picker(*this, pos, ss, hit.move, -20, in_check);
+    MovePicker picker(*this, pos, ss, hit.move, -prm.qs_see, in_check);
     int tried = 0;
     bool skip_quiets = false;
     while (Move m = picker.next(skip_quiets)) {
@@ -398,18 +401,18 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
     if (!PV && !in_check && !excluded) {
         // Far above beta: assume it holds.
         if (depth <= 9 && guess >= beta && !is_mate_score(beta) && !is_mate_score(guess) &&
-            guess - 78 * depth + 65 * improving + 20 * opponent_worsening >= beta)
+            guess - prm.rfp_mul * depth + prm.rfp_improving * improving + prm.rfp_worsening * opponent_worsening >= beta)
             return (guess + beta) / 2;
 
         // Far below alpha: only tactics could help.
-        if (depth <= 4 && guess + 220 + 115 * depth * depth < alpha) {
+        if (depth <= 4 && guess + prm.razor_base + prm.razor_mul * depth * depth < alpha) {
             int score = quiesce<false>(pos, ss, alpha, alpha + 1, ply);
             if (score <= alpha || aborted) return score;
         }
 
         // Give the opponent a free move. If that still fails high, so would a real move.
-        if (depth >= 2 && cut && guess >= beta && ss->eval >= beta - 18 * depth + 130 && (ss - 1)->move && pos.has_non_pawns(pos.stm()) && beta > -MATE_BOUND) {
-            int r = 4 + depth / 3 + std::min((guess - beta) / 190, 4);
+        if (depth >= 2 && cut && guess >= beta && ss->eval >= beta - prm.null_slope * depth + prm.null_margin && (ss - 1)->move && pos.has_non_pawns(pos.stm()) && beta > -MATE_BOUND) {
+            int r = (prm.null_base + prm.null_depth * depth) / 1024 + std::min((guess - beta) / prm.null_eval, 4);
             Position next;
             make(pos, next, ss, NULL_MOVE, ply);
             int score = -search<false>(next, ss + 1, -beta, -beta + 1, depth - r, ply + 1, false);
@@ -426,7 +429,7 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
         }
 
         // A capture that beats beta by a margin at low depth very likely beats beta at full depth.
-        const int high = beta + 190 - 50 * improving;
+        const int high = beta + prm.probcut_margin - prm.probcut_improving * improving;
         if (depth >= 5 && !is_mate_score(beta) && !(hit.score != NO_SCORE && hit.depth >= depth - 3 && hit.score < high)) {
             MovePicker picker(*this, pos, ss, hit.move, high - ss->eval, false);
             while (Move m = picker.next(false)) {
@@ -460,16 +463,16 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
         tried++;
         const bool noisy = pos.is_noisy(m);
         const int history = noisy ? noisy_hist[pos.moved(m)][m.to()][pos.captured(m)] : quiet_history(pos, ss, m);
-        const int base_r = LMR[noisy][std::min(depth, 63)][std::min(tried, 63)];
+        const int base_r = reductions[noisy][std::min(depth, 63)][std::min(tried, 63)];
 
         if (!root && best > -MATE_BOUND && pos.has_non_pawns(pos.stm())) {
-            const int reduced = std::max(0, depth - base_r / 1024 + history / 11000);
+            const int reduced = std::max(0, depth - base_r / 1024 + history / prm.prune_hist_div);
             if (!noisy) {
-                if (tried > (4 + depth * depth) / (2 - improving)) skip_quiets = true;
-                if (!in_check && reduced <= 9 && ss->eval + 110 + 95 * reduced <= alpha) skip_quiets = true;
-                if (depth <= 5 && history < -4200 * depth) continue;
-                if (!pos.see_ge(m, -24 * reduced * reduced)) continue;
-            } else if (depth <= 9 && !pos.see_ge(m, -95 * depth - history / 40)) {
+                if (tried * 1024 > (prm.lmp_base + prm.lmp_mul * depth * depth) / (2 - improving)) skip_quiets = true;
+                if (!in_check && reduced <= 9 && ss->eval + prm.futility_base + prm.futility_mul * reduced <= alpha) skip_quiets = true;
+                if (depth <= 5 && history < -prm.hist_prune * depth) continue;
+                if (!pos.see_ge(m, -prm.see_quiet * reduced * reduced)) continue;
+            } else if (depth <= 9 && !pos.see_ge(m, -prm.see_noisy * depth - history / prm.see_hist)) {
                 continue;
             }
         }
@@ -477,14 +480,14 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
         // If the hash move is much better than every alternative, look deeper at it.
         int extension = 0;
         if (!root && !excluded && m == hit.move && depth >= 6 + was_pv && hit.depth >= depth - 3 && (hit.bound & LOWER) && !is_mate_score(hit.score) && ply < 2 * root_depth) {
-            const int bar = hit.score - depth * (3 + 2 * (was_pv && !PV)) / 2;
+            const int bar = hit.score - depth * prm.singular_margin * (3 + 2 * (was_pv && !PV)) / 3072;
             ss->excluded = m;
             int score = search<false>(pos, ss, bar - 1, bar, (depth - 1) / 2, ply, cut);
             ss->excluded = NULL_MOVE;
             if (aborted) return 0;
             if (score < bar) {
                 extension = 1;
-                if (!PV && score < bar - 18 && ss->double_ext <= 8) extension = 2 + (!noisy && score < bar - 90);
+                if (!PV && score < bar - prm.double_margin && ss->double_ext <= 8) extension = 2 + (!noisy && score < bar - prm.triple_margin);
             } else if (bar >= beta) {
                 return bar;  // several moves beat beta
             } else if (hit.score >= beta) {
@@ -504,17 +507,17 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
 
         if (depth >= 2 && tried > 1 + root) {
             int r = base_r;
-            r -= was_pv * 1000 + PV * 700;
-            r += cut * 1900;
-            r += !improving * 600;
-            r += (hash_noisy && !noisy) * 800;
-            r += ((ss + 1)->cutoffs > 2) * 800;
-            r -= next.in_check() * 900;
-            r -= history * 1024 / (noisy ? 9000 : 13000);
+            r -= was_pv * prm.lmr_was_pv + PV * prm.lmr_pv;
+            r += cut * prm.lmr_cut;
+            r += !improving * prm.lmr_worsening;
+            r += (hash_noisy && !noisy) * prm.lmr_hash_noisy;
+            r += ((ss + 1)->cutoffs > 2) * prm.lmr_cutoffs;
+            r -= next.in_check() * prm.lmr_check;
+            r -= history * 1024 / (noisy ? prm.lmr_hist_noisy : prm.lmr_hist_quiet);
             const int d = std::clamp(full - r / 1024, 1, std::max(1, full + PV));
             score = -search<false>(next, ss + 1, -alpha - 1, -alpha, d, ply + 1, true);
             if (score > alpha && d < full) {
-                int deeper = full + (score > best + 45 + 2 * full) - (score < best + full);
+                int deeper = full + (score > best + prm.deeper_margin + 2 * full) - (score < best + full);
                 if (deeper > d) score = -search<false>(next, ss + 1, -alpha - 1, -alpha, deeper, ply + 1, !cut);
                 if (!noisy) {
                     int bonus = score <= alpha ? penalty(depth) : gain(depth);
@@ -608,6 +611,7 @@ SearchResult Worker::think(const Position& root, const std::vector<u64>& game, c
     std::memset(root_nodes, 0, sizeof root_nodes);
     acc[0].ready[WHITE] = acc[0].ready[BLACK] = false;
     acc[0].dirty = Dirty{};
+    cache.clear();  // the network may have been changed since the last search
 
     SearchResult result;
     MoveList legal;
@@ -624,7 +628,7 @@ SearchResult Worker::think(const Position& root, const std::vector<u64>& game, c
     for (int depth = 1; depth <= std::min(shared.limits.depth, MAX_PLY - 10); depth++) {
         seldepth = 0;
         root_depth = depth;
-        int window = 14, score = 0, reduce = 0;
+        int window = prm.aspiration, score = 0, reduce = 0;
         int alpha = -INF, beta = INF;
         if (depth >= 4) {
             window += std::min(std::abs(result.score) / 60, 40);

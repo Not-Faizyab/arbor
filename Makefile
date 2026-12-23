@@ -7,7 +7,7 @@ ARCH ?= native
 VERSION := 0.1
 NET ?= $(wildcard nets/arbor.net)
 EXE ?= arbor
-CXXFLAGS := -std=c++20 -O3 -march=$(ARCH) -Wall -Wextra -DNDEBUG -DARBOR_VERSION='"$(VERSION)"' $(EXTRA)
+CXXFLAGS := -std=c++20 -O3 -march=$(ARCH) -ffp-contract=off -Wall -Wextra -DNDEBUG -DARBOR_VERSION='"$(VERSION)"' $(EXTRA)
 ifneq ($(NET),)
 CXXFLAGS += -DARBOR_NET='"$(abspath $(NET))"'
 endif
@@ -32,6 +32,10 @@ build/train: tools/train.cpp src/nnue.cpp src/bitboard.cpp $(wildcard src/*.h)
 build/convert: tools/convert.cpp $(RULES) $(wildcard src/*.h)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tools/convert.cpp $(RULES) -lpthread
+
+build/tune: tools/tune.cpp $(SRC) $(wildcard src/*.h)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -DARBOR_TUNE -o $@ tools/tune.cpp $(filter-out src/main.cpp,$(SRC)) -lpthread
 
 build/mine: tools/mine.cpp src/fortress.cpp $(RULES) $(wildcard src/*.h)
 	@mkdir -p build

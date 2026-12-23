@@ -28,11 +28,11 @@ using namespace nnue;
 namespace {
 
 constexpr int N = HIDDEN;
-constexpr float OUT_LIMIT = 127.0f / QB;  // the engine needs output weights to fit in 8 bits
+constexpr float DENSE_LIMIT = 127.0f / QB;  // these weights must fit in 8 bits
 constexpr float FT_LIMIT = 1.98f;
 
 // Sixteen floats; the compiler splits it on machines without 512-bit registers.
-typedef float V __attribute__((vector_size(64)));
+typedef float V __attribute__((vector_size(64), may_alias));
 typedef int Mask __attribute__((vector_size(64)));
 constexpr int LANES = 16, WIDTH = N / LANES;
 static_assert(N % LANES == 0);
@@ -41,13 +41,19 @@ static_assert(N % LANES == 0);
 struct Params {
     V feature[INPUTS][WIDTH];
     V feature_bias[WIDTH];
-    V output[BUCKETS][2][WIDTH];
-    float output_bias[16];  // only the first BUCKETS are used
-    static constexpr size_t BLOCKS = size_t(INPUTS) * WIDTH + WIDTH + BUCKETS * 2 * WIDTH + 1;
-    static constexpr size_t OUTPUT_AT = size_t(INPUTS) * WIDTH + WIDTH;
+    V dense1[BUCKETS][L1][2 * WIDTH];
+    V bias1[BUCKETS][L1 / LANES];
+    V dense2[BUCKETS][2 * L1][L2 / LANES];
+    V bias2[BUCKETS][L2 / LANES];
+    V dense3[BUCKETS][L2 / LANES];
+    float bias3[LANES];  // only the first BUCKETS are used
+    static constexpr size_t FEATURES = size_t(INPUTS) * WIDTH + WIDTH;
+    static constexpr size_t BOUNDED = FEATURES + BUCKETS * L1 * 2 * WIDTH;  // the integer part of the network
+    static constexpr size_t BLOCKS = BOUNDED + BUCKETS * (L1 + 2 * L1 * L2 + L2 + L2) / LANES + 1;
     V* flat() { return &feature[0][0]; }
 };
 static_assert(sizeof(Params) == Params::BLOCKS * sizeof(V), "Params must be contiguous");
+static_assert(BUCKETS <= LANES);
 
 struct Decoded {
     int count, bucket;
@@ -85,7 +91,8 @@ float total(const V& v) {
 // Forward pass, and backward pass into `g` when given. Returns the squared error.
 float process(const Params& p, Params* g, const Decoded& d) {
     const V zero = {}, one = zero + 1.0f;
-    V value[2][WIDTH], sum = {};
+    const int b = d.bucket;
+    V value[2 * WIDTH], squared[2 * WIDTH];
     for (int side = 0; side < 2; side++) {
         const u16* active = d.active[side];
         // Work through the layer a few registers at a time, so that running sums stay in registers.
@@ -100,31 +107,75 @@ float process(const Params& p, Params* g, const Decoded& d) {
             for (int j = 0; j < GROUP; j++) {
                 V c = acc[j] > zero ? acc[j] : zero;
                 c = c < one ? c : one;
-                value[side][at + j] = c;
-                sum += c * c * p.output[d.bucket][side][at + j];
+                value[side * WIDTH + at + j] = c;
+                squared[side * WIDTH + at + j] = c * c;
             }
         }
     }
-    const float out = p.output_bias[d.bucket] + total(sum);
+    float z1[L1], a1[2 * L1];
+    for (int k = 0; k < L1; k++) {
+        V sum = zero;
+        for (int j = 0; j < 2 * WIDTH; j++) sum += squared[j] * p.dense1[b][k][j];
+        z1[k] = total(sum) + ((const float*)p.bias1[b])[k];
+        a1[k] = std::min(std::max(z1[k], 0.0f), 1.0f);
+        a1[L1 + k] = std::min(z1[k] * z1[k], 1.0f);
+    }
+    constexpr int W2 = L2 / LANES;
+    V z2[W2], c2[W2], last = zero;
+    for (int k = 0; k < W2; k++) z2[k] = p.bias2[b][k];
+    for (int i = 0; i < 2 * L1; i++)
+        for (int k = 0; k < W2; k++) z2[k] += a1[i] * p.dense2[b][i][k];
+    for (int k = 0; k < W2; k++) {
+        c2[k] = z2[k] > zero ? z2[k] : zero;
+        c2[k] = c2[k] < one ? c2[k] : one;
+        last += c2[k] * c2[k] * p.dense3[b][k];
+    }
+    const float out = z1[0] + total(last) + p.bias3[b];
     const float guess = 1 / (1 + std::exp(-out)), err = guess - d.target;
     if (!g) return err * err;
 
     const float grad = 2 * err * guess * (1 - guess);
-    g->output_bias[d.bucket] += grad;
+    g->bias3[b] += grad;
+    V d2[W2];
+    for (int k = 0; k < W2; k++) {
+        g->dense3[b][k] += grad * c2[k] * c2[k];
+        const Mask live = (c2[k] > zero) & (c2[k] < one);
+        d2[k] = live ? 2.0f * grad * c2[k] * p.dense3[b][k] : zero;
+        g->bias2[b][k] += d2[k];
+    }
+    float da[2 * L1];
+    for (int i = 0; i < 2 * L1; i++) {
+        V sum = zero;
+        for (int k = 0; k < W2; k++) {
+            g->dense2[b][i][k] += a1[i] * d2[k];
+            sum += d2[k] * p.dense2[b][i][k];
+        }
+        da[i] = total(sum);
+    }
+    V back[2 * WIDTH] = {};
+    for (int k = 0; k < L1; k++) {
+        float d1 = k == 0 ? grad : 0;
+        if (z1[k] > 0 && z1[k] < 1) d1 += da[k];
+        if (z1[k] * z1[k] < 1) d1 += 2 * z1[k] * da[L1 + k];
+        ((float*)g->bias1[b])[k] += d1;
+        const V* w = p.dense1[b][k];
+        V* gw = g->dense1[b][k];
+        for (int j = 0; j < 2 * WIDTH; j++) {
+            gw[j] += d1 * squared[j];
+            back[j] += d1 * w[j];
+        }
+    }
     for (int side = 0; side < 2; side++) {
-        V back[WIDTH];
-        const V* w = p.output[d.bucket][side];
-        V* gw = g->output[d.bucket][side];
+        V* from = back + side * WIDTH;
         for (int j = 0; j < WIDTH; j++) {
-            const V c = value[side][j];
-            gw[j] += grad * c * c;
+            const V c = value[side * WIDTH + j];
             const Mask live = (c > zero) & (c < one);
-            back[j] = live ? 2.0f * grad * c * w[j] : zero;
-            g->feature_bias[j] += back[j];
+            from[j] = live ? 2.0f * c * from[j] : zero;
+            g->feature_bias[j] += from[j];
         }
         for (int i = 0; i < d.count; i++) {
             V* gf = g->feature[d.active[side][i]];
-            for (int j = 0; j < WIDTH; j++) gf[j] += back[j];
+            for (int j = 0; j < WIDTH; j++) gf[j] += from[j];
         }
     }
     return err * err;
@@ -138,23 +189,56 @@ bool save_net(Params& p, const std::string& path) {
     for (size_t i = 0; i < size_t(INPUTS) * N; i++) to[i] = i16(quantise(from[i], QA, 32000));
     for (int j = 0; j < N; j++) net->feature_bias[j] = i16(quantise(((const float*)p.feature_bias)[j], QA, 32000));
     for (int b = 0; b < BUCKETS; b++) {
-        for (int j = 0; j < 2 * N; j++) net->output[b][j] = i16(quantise(((const float*)p.output[b])[j], QB, 127));
-        net->output_bias[b] = quantise(p.output_bias[b], QA * QB, 1e9f);
+        for (int k = 0; k < L1; k++)
+            for (int j = 0; j < 2 * N; j++) net->dense1[b][j / 4][k * 4 + j % 4] = i8(quantise(((const float*)p.dense1[b][k])[j], QB, 127));
+        net->bias3[b] = p.bias3[b];
     }
+    std::memcpy(net->bias1, p.bias1, sizeof net->bias1);
+    std::memcpy(net->dense2, p.dense2, sizeof net->dense2);
+    std::memcpy(net->bias2, p.bias2, sizeof net->bias2);
+    std::memcpy(net->dense3, p.dense3, sizeof net->dense3);
     return save(*net, path);
 }
 
+// Starts from an earlier network, either of this kind or a single-layer one, which fits in as it is.
 bool load_net(Params& p, const std::string& path) {
     auto net = std::make_unique<Network>();
-    if (!read(*net, path)) return false;
-    float* to = (float*)p.feature;
+    if (read(*net, path)) {
+        for (int b = 0; b < BUCKETS; b++) {
+            for (int k = 0; k < L1; k++)
+                for (int j = 0; j < 2 * N; j++) ((float*)p.dense1[b][k])[j] = float(net->dense1[b][j / 4][k * 4 + j % 4]) / QB;
+            p.bias3[b] = net->bias3[b];
+        }
+        std::memcpy(p.bias1, net->bias1, sizeof net->bias1);
+        std::memcpy(p.dense2, net->dense2, sizeof net->dense2);
+        std::memcpy(p.bias2, net->bias2, sizeof net->bias2);
+        std::memcpy(p.dense3, net->dense3, sizeof net->dense3);
+    } else {
+        constexpr u32 SINGLE_LAYER = 0x32425241;  // "ARB2"
+        std::ifstream in(path, std::ios::binary);
+        u32 head[3] = {};
+        in.read((char*)head, sizeof head);
+        if (!in || head[0] != SINGLE_LAYER || head[1] != u32(HIDDEN) || head[2] != u32(REGIONS)) return false;
+        in.read((char*)net->feature, sizeof net->feature);
+        in.read((char*)net->feature_bias, sizeof net->feature_bias);
+        i16 output[2 * N];
+        i32 bias;
+        for (int b = 0; b < BUCKETS; b++) {
+            in.read((char*)output, sizeof output);
+            for (int j = 0; j < 2 * N; j++) ((float*)p.dense1[b][0])[j] = float(output[j]) / QB;
+        }
+        for (int b = 0; b < BUCKETS; b++) {
+            in.read((char*)&bias, sizeof bias);
+            ((float*)p.bias1[b])[0] = float(bias) / (QA * QB);
+            p.bias3[b] = 0;
+            for (int k = 0; k < L2 / LANES; k++) p.dense3[b][k] *= 0.0f;
+        }
+        if (!in) return false;
+    }
     const i16* from = &net->feature[0][0];
+    float* to = (float*)p.feature;
     for (size_t i = 0; i < size_t(INPUTS) * N; i++) to[i] = float(from[i]) / QA;
     for (int j = 0; j < N; j++) ((float*)p.feature_bias)[j] = float(net->feature_bias[j]) / QA;
-    for (int b = 0; b < BUCKETS; b++) {
-        for (int j = 0; j < 2 * N; j++) ((float*)p.output[b])[j] = float(net->output[b][j]) / QB;
-        p.output_bias[b] = float(net->output_bias[b]) / (QA * QB);
-    }
     return true;
 }
 
@@ -186,7 +270,7 @@ int main(int argc, char** argv) {
         args[a.substr(0, eq)] = a.substr(eq + 1);
     }
     if (args["out"].empty() || args["data"].empty()) return fputs("usage: train out=FILE data=A,B [val= million= batch= lr= final= wdl= scale= threads= decay= init= seed= save=]\n", stderr), 1;
-    const int batch = std::stoi(args["batch"]), threads = std::stoi(args["threads"]);
+    const int batch = std::stoi(args["batch"]), threads = std::clamp(std::stoi(args["threads"]), 1, 64);
     const float lr0 = std::stof(args["lr"]), last_lr = std::stof(args["final"]), wdl = std::stof(args["wdl"]), decay = std::stof(args["decay"]);
     target_scale = std::stof(args["scale"]);
     const u64 goal = u64(std::stod(args["million"]) * 1e6), save_every = u64(std::stod(args["save"]) * 1e6);
@@ -229,7 +313,11 @@ int main(int argc, char** argv) {
             for (int r = 0; r < REGIONS; r++) ((float*)p->feature[r * 768 + i])[j] = x;
         }
     for (int j = 0; j < N; j++) ((float*)p->feature_bias)[j] = 0.2f + uniform(0.1f);
-    for (int j = 0; j < BUCKETS * 2 * N; j++) ((float*)p->output)[j] = uniform(std::sqrt(256.0f / N) * 0.06f);
+    for (int j = 0; j < BUCKETS * L1 * 2 * N; j++) ((float*)p->dense1)[j] = uniform(std::sqrt(256.0f / N) * 0.06f);
+    for (int j = 0; j < BUCKETS * 2 * L1 * L2; j++) ((float*)p->dense2)[j] = uniform(0.3f);
+    for (int j = 0; j < BUCKETS * L1; j++) ((float*)p->bias1)[j] = uniform(0.1f);
+    for (int j = 0; j < BUCKETS * L2; j++) ((float*)p->bias2)[j] = 0.2f + uniform(0.2f);
+    for (int j = 0; j < BUCKETS * L2; j++) ((float*)p->dense3)[j] = uniform(0.1f);
     if (!args["init"].empty() && !load_net(*p, args["init"])) return fprintf(stderr, "cannot load %s\n", args["init"].c_str()), 1;
 
     std::vector<std::unique_ptr<Params>> grads;
@@ -258,7 +346,7 @@ int main(int argc, char** argv) {
     const u64 steps = goal / batch;
     u64 step = 0, reported = 0, saved = 0;
     double running = 0;
-    printf("network 768x%d -> %d, %.0f million positions from %zu files, validation %.6f before training\n", REGIONS, N, goal / 1e6, files.size(), validate());
+    printf("network 768x%d -> %d -> 16 -> 32 -> 1, %.0f million positions from %zu files, validation %.6f before training\n", REGIONS, N, goal / 1e6, files.size(), validate());
     fflush(stdout);
     auto t0 = std::chrono::steady_clock::now();
     auto next = std::async(std::launch::async, fetch, 0, rng.next());
@@ -284,20 +372,21 @@ int main(int argc, char** argv) {
             parallel([&](int t) {
                 const size_t from = Params::BLOCKS * t / threads, to = Params::BLOCKS * (t + 1) / threads;
                 V *w = p->flat(), *mm = m->flat(), *vv = v->flat();
-                std::vector<V*> g;
-                for (auto& x : grads) g.push_back(x->flat());
+                V* g[64];
+                int copies = 0;
+                for (auto& x : grads) g[copies++] = x->flat();
                 const V zero = {};
                 for (size_t i = from; i < to; i++) {
                     V x = zero;
-                    for (V* one : g) x += one[i], one[i] = zero;
+                    for (int c = 0; c < copies; c++) x += g[c][i], g[c][i] = zero;
                     x /= float(batch);
                     mm[i] = b1 * mm[i] + (1 - b1) * x;
                     vv[i] = b2 * vv[i] + (1 - b2) * x * x;
                     V root = vv[i] * c2;
                     for (int k = 0; k < LANES; k++) root[k] = std::sqrt(root[k]);
                     w[i] -= lr * (mm[i] * c1 / (root + 1e-8f) + decay * w[i]);
-                    if (i + 1 < Params::BLOCKS) {
-                        const V top = zero + (i < Params::OUTPUT_AT ? FT_LIMIT : OUT_LIMIT);
+                    if (i < Params::BOUNDED) {
+                        const V top = zero + (i < Params::FEATURES ? FT_LIMIT : DENSE_LIMIT);
                         w[i] = w[i] > top ? top : w[i];
                         w[i] = w[i] < -top ? -top : w[i];
                     }

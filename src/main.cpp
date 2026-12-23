@@ -192,8 +192,10 @@ void uci() {
         else if (cmd == "eval") {
             auto stack = std::make_unique<nnue::Accumulator>();
             stack->ready[0] = stack->ready[1] = false;
+            auto cache = std::make_unique<nnue::Cache>();
+            cache->clear();
             printf("hand %d", hand_eval(e.pos));
-            if (nnue::available()) printf(" network %d", nnue::evaluate(e.pos, stack.get(), 0));
+            if (nnue::available()) printf(" network %d", nnue::evaluate(e.pos, stack.get(), 0, *cache));
             puts("");
         } else if (cmd == "prove") {
             // prove [positions per attempt] [file for the certificate]
@@ -254,7 +256,6 @@ int datagen(int argc, char** argv) {
 int main(int argc, char** argv) {
     init_bitboards();
     init_eval();
-    init_search();
     nnue::init();
     std::string cmd = argc > 1 ? argv[1] : "";
     if (cmd == "bench") {

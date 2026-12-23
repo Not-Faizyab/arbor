@@ -37,8 +37,10 @@ The aim is to keep beating Stockfish while shrinking its handicap.
 - **Board** (`position`, `movegen`, `bitboard`): bitboards, strictly legal move generation, copy instead of undo.
 - **Search** (`search`, `tt`): principal variation search with a shared hash table, null-move and futility pruning,
   late move reductions, singular extensions, and move ordering learned from history. Threads share the hash table.
-- **Network** (`nnue`): 768 inputs per side, mirrored by king side, 256 hidden units per side, 8 outputs by piece
-  count. It is updated move by move instead of recomputed.
+- **Network** (`nnue`): 768 inputs per side, mirrored by king side, 256 hidden units per side, then small layers of 16
+  and 32 chosen by piece count. The first layer is updated move by move instead of recomputed. Building with
+  `EXTRA="-DARBOR_HIDDEN=768 -DARBOR_REGIONS=4"` gives a wider network with separate weights by king position.
+- **Tuning** (`params.h`, `tools/tune.cpp`): the numbers in the search can be tuned by self-play.
 - **Hand-written evaluation** (`eval`): used to play the very first training games, and when no network is loaded.
 - **Learning from itself** (`datagen`, `tools/improve.sh`): play games, train on the scores the search gave, and keep
   the new network only if it wins a match against the old one.

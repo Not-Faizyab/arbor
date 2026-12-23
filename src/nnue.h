@@ -1,6 +1,9 @@
-// Neural network evaluation: (768 x king regions -> HIDDEN) x 2 -> 1, squared clipped activation,
-// output buckets by piece count. Each side sees the board from its own point of view, mirrored so that its
-// king is on files a-d, with separate input weights for each region the king can stand in.
+// Neural network evaluation: (768 x king regions -> HIDDEN) x 2 -> 16 -> 32 -> 1.
+//
+// Each side sees the board from its own point of view, mirrored so that its king is on files a-d, with separate
+// input weights for each region the king can stand in. That first layer is updated move by move in integers.
+// The small layers after it are chosen by piece count. The first of the 16 also feeds straight into the output,
+// so a network with nothing learned in the small layers is an ordinary single-layer one.
 #pragma once
 #include <string>
 
@@ -17,21 +20,37 @@ namespace nnue {
 
 constexpr int HIDDEN = ARBOR_HIDDEN, REGIONS = ARBOR_REGIONS, BUCKETS = 8;
 constexpr int INPUTS = 768 * REGIONS;
-constexpr int QA = 255, QB = 64, SCALE = 400;
-constexpr u32 MAGIC = 0x32425241;  // "ARB2"
+constexpr int L1 = 16, L2 = 32;
+constexpr int QA = 255, QB = 64, QACT = 127, SCALE = 400;
+constexpr u32 MAGIC = 0x33425241;  // "ARB3"
 static_assert(HIDDEN % 32 == 0);
 
 struct Network {
     alignas(64) i16 feature[INPUTS][HIDDEN];
     alignas(64) i16 feature_bias[HIDDEN];
-    alignas(64) i16 output[BUCKETS][2 * HIDDEN];
-    i32 output_bias[BUCKETS];
+    alignas(64) i8 dense1[BUCKETS][2 * HIDDEN / 4][L1 * 4];  // for each group of 4 inputs: 4 weights per neuron
+    alignas(64) float bias1[BUCKETS][L1];
+    alignas(64) float dense2[BUCKETS][2 * L1][L2];
+    alignas(64) float bias2[BUCKETS][L2];
+    alignas(64) float dense3[BUCKETS][L2];
+    float bias3[BUCKETS];
 };
 
 struct Accumulator {
     alignas(64) i16 v[2][HIDDEN];
     bool ready[2];
     Dirty dirty;  // how this position differs from the one before it on the stack
+};
+
+// The last position seen from each king region, so that a king changing region only costs the differences.
+struct Cache {
+    struct Entry {
+        alignas(64) i16 v[HIDDEN];
+        u64 pieces[12];
+        bool filled;
+    };
+    Entry entry[2][2 * REGIONS];
+    void clear() { for (auto& side : entry) for (Entry& e : side) e.filled = false; }
 };
 
 // King regions by rank, then by file a-d, seen from the king's own side.
@@ -51,6 +70,7 @@ struct View {
     View(Color side, Square king)
         : base(region_of(relative(side, king)) * 768), flip((side * 56) ^ (file_of(king) > 3 ? 7 : 0)), side_(side) {}
     int index(Piece pc, Square sq) const { return base + ((color_of(pc) != side_) * 6 + type_of(pc)) * 64 + (sq ^ flip); }
+    int slot() const { return base / 768 * 2 + ((flip & 7) != 0); }  // which cache entry this view uses
     bool operator==(const View& o) const { return base == o.base && flip == o.flip; }
 
 private:
@@ -63,6 +83,6 @@ void init();                              // use the network built into the prog
 bool load(const std::string& path);       // an empty path or "hand" selects the hand-written evaluation
 bool save(const Network& net, const std::string& path);
 bool read(Network& net, const std::string& path);
-int evaluate(const Position& pos, Accumulator* stack, int ply);
+int evaluate(const Position& pos, Accumulator* stack, int ply, Cache& cache);
 
 }  // namespace nnue

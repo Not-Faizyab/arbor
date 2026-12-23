@@ -110,6 +110,7 @@ std::optional<Position> Position::from_fen(const std::string& fen) {
     if (r != 0 || f != 8 || (side != "w" && side != "b")) return std::nullopt;
     if (popcount(p.pieces(WHITE, KING)) != 1 || popcount(p.pieces(BLACK, KING)) != 1) return std::nullopt;
     if (p.types[PAWN] & (rank_bb(0) | rank_bb(7))) return std::nullopt;
+    if (popcount(p.colors[WHITE]) > 16 || popcount(p.colors[BLACK]) > 16) return std::nullopt;
 
     p.stm_ = side == "b";
     if (p.stm_) p.key ^= KEYS.side;

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nnue.h"
+#include "params.h"
 #include "position.h"
 #include "tt.h"
 
@@ -54,12 +55,21 @@ public:
     SearchResult think(const Position& root, const std::vector<u64>& keys, const std::vector<std::unique_ptr<Worker>>* team = nullptr);
     u64 nodes() const { return nodes_.load(std::memory_order_relaxed); }
     bool quiet = false;  // print nothing
+#ifdef ARBOR_TUNE
+    SearchParams prm;
+    void set_params(const SearchParams& p) { prm = p, build_reductions(); }
+#else
+    static constexpr SearchParams prm{};
+#endif
 
 private:
     friend class MovePicker;
     template <bool PV> int search(const Position& pos, Stack* ss, int alpha, int beta, int depth, int ply, bool cut);
     template <bool PV> int quiesce(const Position& pos, Stack* ss, int alpha, int beta, int ply);
     int evaluate(const Position& pos, int ply);
+    void build_reductions();
+    int gain(int depth) const;     // history bonus for a move that worked
+    int penalty(int depth) const;  // and for one that did not
     int correct(const Position& pos, const Stack* ss, int raw) const;
     void learn_correction(const Position& pos, const Stack* ss, int diff, int depth);
     int quiet_history(const Position& pos, const Stack* ss, Move m) const;
@@ -71,6 +81,7 @@ private:
     void print_info(int depth, int score, const std::vector<std::unique_ptr<Worker>>* team, const char* bound);
 
     Shared& shared;
+    int reductions[2][64][64];  // in 1/1024 ply, indexed by noisy, depth, move number
     const int id;
     std::atomic<u64> nodes_{0};
     int seldepth = 0, root_depth = 0;
@@ -84,6 +95,7 @@ private:
     Move pv[MAX_PLY + 1][MAX_PLY + 1];
     int pv_len[MAX_PLY + 1];
     nnue::Accumulator acc[MAX_PLY + 1];
+    nnue::Cache cache;
 
     i16 main_hist[2][2][2][4096];
     i16 noisy_hist[12][64][7];
@@ -93,5 +105,3 @@ private:
     i16 pawn_corr[2][16384];
     i16 piece_corr[2][2][16384];
 };
-
-void init_search();

@@ -15,8 +15,13 @@ static void write_random_net(const char* path) {
     auto net = std::make_unique<Network>();
     for (auto& row : net->feature) for (i16& x : row) x = i16(rng.below(121) - 60);
     for (i16& x : net->feature_bias) x = i16(rng.below(200));
-    for (auto& row : net->output) for (i16& x : row) x = i16(rng.below(255) - 127);
-    for (i32& x : net->output_bias) x = rng.below(20001) - 10000;
+    auto small = [&](float r) { return (float(rng.below(20001)) / 10000 - 1) * r; };
+    for (auto& bucket : net->dense1) for (auto& row : bucket) for (i8& x : row) x = i8(rng.below(255) - 127);
+    for (auto& row : net->bias1) for (float& x : row) x = small(1);
+    for (auto& bucket : net->dense2) for (auto& row : bucket) for (float& x : row) x = small(0.5f);
+    for (auto& row : net->bias2) for (float& x : row) x = small(0.5f);
+    for (auto& row : net->dense3) for (float& x : row) x = small(1);
+    for (float& x : net->bias3) x = small(0.5f);
     CHECK(save(*net, path), "cannot write %s", path);
 }
 
@@ -25,16 +30,19 @@ static void network_updates() {
     using namespace nnue;
     Rng rng(11);
     std::unique_ptr<Accumulator[]> stack(new Accumulator[MAX_PLY + 1]), fresh(new Accumulator[1]);
+    auto cache = std::make_unique<Cache>(), empty = std::make_unique<Cache>();
+    cache->clear();
     int compared = 0, promotions = 0, castles = 0, en_passants = 0;
     for (int g = 0; g < 400; g++) {
-        Position pos = *Position::from_fen(g % 4 ? Position::START_FEN : g % 8 ? "r3k2r/pPppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPpP/R3K2R w KQkq - 0 1" : "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+        Position pos = *Position::from_fen(g % 4 ? Position::START_FEN : g % 8 ? "r3k2r/pPppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q2/PPPBBPpP/R3K2R w KQkq - 0 1" : "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
         stack[0].ready[0] = stack[0].ready[1] = false;
         stack[0].dirty = Dirty{};
         for (int ply = 0; ply < MAX_PLY - 1; ply++) {
             if (rng.below(3)) {
                 fresh[0].ready[0] = fresh[0].ready[1] = false;
                 fresh[0].dirty = Dirty{};
-                int a = evaluate(pos, stack.get(), ply), b = evaluate(pos, fresh.get(), 0);
+                empty->clear();
+                int a = evaluate(pos, stack.get(), ply, *cache), b = evaluate(pos, fresh.get(), 0, *empty);
                 CHECK(a == b, "%d != %d in %s", a, b, pos.fen().c_str());
                 compared++;
             }
@@ -61,6 +69,8 @@ static void network_updates() {
 // The evaluation must not depend on which colour a side has.
 static void colour_symmetry() {
     Rng rng(5);
+    auto cache = std::make_unique<nnue::Cache>();
+    cache->clear();
     for (int g = 0; g < 200; g++) {
         Position pos = *Position::from_fen(Position::START_FEN);
         for (int ply = 0; ply < 100; ply++) {
@@ -80,7 +90,7 @@ static void colour_symmetry() {
             CHECK(hand_eval(pos) == hand_eval(other), "hand evaluation: %d vs %d in %s", hand_eval(pos), hand_eval(other), fen.c_str());
             nnue::Accumulator a, b;
             a.ready[0] = a.ready[1] = b.ready[0] = b.ready[1] = false;
-            CHECK(nnue::evaluate(pos, &a, 0) == nnue::evaluate(other, &b, 0), "network: %s", fen.c_str());
+            CHECK(nnue::evaluate(pos, &a, 0, *cache) == nnue::evaluate(other, &b, 0, *cache), "network: %s", fen.c_str());
         }
     }
 }
@@ -162,7 +172,6 @@ static void fortress_proofs() {
 int main() {
     init_bitboards();
     init_eval();
-    init_search();
     fortress_proofs();
     search_puzzles();  // with the hand-written evaluation
     const char* path = "build/random_test.net";
