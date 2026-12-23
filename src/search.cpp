@@ -46,6 +46,7 @@ class MovePicker {
     float likely[256];     // its opinion of each quiet move
     float current = 0;     // and of the move last handed out
     float left = 1;        // probability of the quiet moves not handed out yet
+    float habit_guess = 9; // expected result here, if habits are to be consulted
     Move hash, killer{};
     int stage = HASH, at = 0, threshold;
     bool noisy_only;
@@ -76,6 +77,7 @@ public:
         killer = ss->killer;
         if (killer == hash || !pos.is_legal(killer) || pos.is_noisy(killer)) killer = NULL_MOVE;
         if (policy::available() && depth >= w.prm.policy_depth && !pos.in_check()) policy_ply = ply;
+        if (depth >= w.prm.habit_depth && w.prm.habit_weight && ss->eval != NO_SCORE) habit_guess = as_result(ss->eval);
     }
     // Quiescence and probcut: only noisy moves winning at least `threshold`, or all moves when evading check.
     MovePicker(Worker& w_, const Position& p, const Stack* s, Move hash_, int threshold_, bool evading)
@@ -127,6 +129,14 @@ public:
                     for (int i = 0; i < list.size; i++) {
                         Move m = list.moves[i];
                         score[i] = m.is_promo() ? -60000 : w.quiet_history(pos, ss, m);
+                    }
+                    if (habit_guess < 2) {
+                        const Habits::Context c = w.context(pos, ss);
+                        for (int i = 0; i < list.size; i++) {
+                            Habits::Slots s;
+                            Habits::slots(c, Habits::word(pos.moved(list.moves[i]), list.moves[i]), s);
+                            score[i] += int((w.habits.worth(s, habit_guess, float(w.prm.habit_trust)) - habit_guess) * float(w.prm.habit_weight));
+                        }
                     }
                     if (policy_ply >= 0) {
                         policy::score(pos, w.acc, policy_ply, w.cache, list, likely);
@@ -198,6 +208,7 @@ void Worker::clear() {
     std::memset(noisy_hist, 0, sizeof noisy_hist);
     std::memset(pawn_hist, 0, sizeof pawn_hist);
     std::memset(cont_hist, 0, sizeof cont_hist);
+    habits.clear();
     std::memset(cont_corr_hist, 0, sizeof cont_corr_hist);
     std::memset(pawn_corr, 0, sizeof pawn_corr);
     std::memset(latent_corr, 0, sizeof latent_corr);
@@ -297,6 +308,7 @@ bool Worker::is_draw(const Position& pos, int ply) const {
 void Worker::make(const Position& pos, Position& next, Stack* ss, Move m, int ply) {
     Piece pc = m ? pos.moved(m) : NO_PIECE;
     ss->move = m;
+    ss->word = Habits::word(pc, m);
     ss->cont = &cont_hist[pc][m.to()];
     ss->cont_corr = &cont_corr_hist[pc][m.to()];
     if (!m) ss->cont = ss->cont_corr = nullptr;
@@ -620,6 +632,20 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
         if ((ss - 2)->cont && !prev.is_promo()) nudge((*(ss - 2)->cont)[pos.board[prev.to()]][prev.to()], gain(depth) / 2, HIST_MAX);
     }
 
+    // The search teaches habits too: what refuted the last move, and what did not.
+    if (prm.habit_learn && prm.habit_weight && !excluded && depth >= 3 && !in_check) {
+        const Habits::Context c = context(pos, ss);
+        const float r = as_result(best), weight = std::min(float(depth) / 4, 3.0f);
+        auto teach = [&](Move m, float w) {
+            Habits::Slots s;
+            Habits::slots(c, Habits::word(pos.moved(m), m), s);
+            habits.learn(s, r, w);
+        };
+        if (best_move && !pos.is_noisy(best_move)) teach(best_move, weight);
+        // The others are only known to be no better than this.
+        for (int i = 0; i < std::min(quiet_count, 8); i++) if (r < as_result(ss->eval)) teach(quiets[i], weight / 2);
+    }
+
     if (!excluded) {
         const Bound bound = best >= beta ? LOWER : best > start_alpha && PV ? EXACT : UPPER;
         shared.tt.store(hit, pos.key, ply, best_move, best, raw, in_check ? 0 : ss->doubt, depth, bound, was_pv);
@@ -627,6 +653,58 @@ int Worker::search(const Position& pos, Stack* ss, int alpha, int beta, int dept
             learn_correction(pos, ss, best - ss->eval, depth);
     }
     return best;
+}
+
+// Plays one imaginary game from the root and learns from it. Moves are drawn by how good they look: the move predictor
+// and the history tables give a first impression, habits from earlier dreams correct it. The network, after a search of
+// captures, judges where the dream ends.
+void Worker::dream(const Position& root, Stack* ss, int length) {
+    Position at = root;
+    Habits::Slots used[64];
+    int n = 0;
+    float result = 0;
+    bool ended = false;
+    MoveList list;
+    float opinion[256], likely[256];
+    length = std::min(length, 40);
+    for (; n < length; n++) {
+        list.size = 0;
+        generate<ALL>(at, list);
+        if (!list.size) { result = at.in_check() ? -1.0f : 0.0f, ended = true; break; }
+        if (n && is_draw(at, n)) { ended = true; break; }
+        (ss + n)->eval = at.in_check() ? NO_SCORE : correct(at, ss + n, evaluate(at, ss + n, n));
+        const float now = at.in_check() ? result : as_result((ss + n)->eval);
+        MoveList quiet;
+        for (Move m : list) if (!at.is_noisy(m)) quiet.add(m);
+        std::fill(likely, likely + quiet.size, 0.0f);
+        if (policy::available() && !at.in_check()) policy::score(at, acc, n, cache, quiet, likely);
+        for (int i = 0, k = 0; i < list.size; i++) {
+            const Move m = list.moves[i];
+            if (!at.is_noisy(m)) opinion[i] = 0.06f * std::clamp(likely[k++], -4.0f, 3.0f) - 0.12f + float(quiet_history(at, ss + n, m)) / 600000;
+            else opinion[i] = at.see_ge(m, 1) ? 0.12f : at.see_ge(m, 0) ? 0.0f : -0.35f;
+        }
+        const Habits::Context c = context(at, ss + n);
+        int pick = 0;
+        float top = -1e9f;
+        for (int i = 0; i < list.size; i++) {
+            Habits::Slots s;
+            Habits::slots(c, Habits::word(at.moved(list.moves[i]), list.moves[i]), s);
+            const float noise = -std::log(-std::log((float(dream_rng.next() >> 40) + 0.5f) / float(1 << 24)));
+            const float v = habits.worth(s, now + opinion[i], float(prm.habit_trust)) + float(prm.dream_heat) / 1000 * noise;
+            if (v > top) top = v, pick = i;
+        }
+        Habits::slots(c, Habits::word(at.moved(list.moves[pick]), list.moves[pick]), used[n]);
+        Position next;
+        make(at, next, ss + n, list.moves[pick], n);
+        at = next;
+        result = -now;  // in case the next position is a check, where the network is not asked
+    }
+    if (!ended) result = as_result(quiesce<true>(at, ss + n, -INF, INF, n));
+    if (aborted) return;
+    for (int i = n; i-- > 0;) {
+        result = -result;
+        habits.learn(used[i], result);
+    }
 }
 
 void Worker::print_info(int depth, int score, const std::vector<std::unique_ptr<Worker>>* team, const char* bound) {
@@ -669,6 +747,14 @@ SearchResult Worker::think(const Position& root, const std::vector<u64>& game, c
     Move reported{};
     int stable = 0, average = NO_SCORE;
     double calm = 1.0;
+
+    // Dream first, up to a share of the budget, then search with what was learned.
+    if (prm.dream_share && prm.habit_weight && shared.limits.depth > 20 && legal.size > 1) {
+        const u64 node_share = std::max(shared.limits.nodes, shared.limits.soft_nodes) * u64(prm.dream_share) / 1000;
+        const i64 time_share = shared.soft_ms < (1 << 30) ? shared.soft_ms * prm.dream_share / 1000 : shared.hard_ms * prm.dream_share / 1000;
+        while (!aborted && (node_share ? nodes() < node_share : time_share && shared.elapsed_ms() < time_share)) dream(root, ss, prm.dream_length);
+        for (int i = -6; i < MAX_PLY + 5; i++) stack[i + 6] = Stack{};
+    }
 
     for (int depth = 1; depth <= std::min(shared.limits.depth, MAX_PLY - 10); depth++) {
         seldepth = 0;

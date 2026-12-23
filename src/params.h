@@ -53,6 +53,13 @@
     X(corr_pawn, 64, 0, 160)              /* correction weights, in 1/1024 */ \
     X(corr_piece, 64, 0, 160)             \
     X(corr_cont, 64, 0, 160)              \
+    X(dream_share, 100, 0, 900)           /* part of the budget spent dreaming, in 1/1000 */ \
+    X(dream_length, 10, 2, 40)            /* plies in a dream */ \
+    X(dream_heat, 60, 5, 400)             /* how adventurous dreams are, in 1/1000 of a full win */ \
+    X(habit_depth, 4, 1, 12)              /* consult habits in the search from this depth on */ \
+    X(habit_weight, 24000, 0, 100000)     /* what a habit worth a full win adds to a move's order */ \
+    X(habit_trust, 6, 1, 60)              /* sightings before a habit counts as much as what it backs off to */ \
+    X(habit_learn, 1, 0, 1)               /* 1: the search itself also teaches habits */ \
     X(corr_latent, 64, 0, 160)            /* likewise, for positions the network sees as alike */ \
     X(policy_tail, 1500, 0, 8000)         /* skip quiet moves once this / 1000 / depth^2 of the probability is left */ \
     X(doubt_middle, 130, 60, 220)         /* centipawns of doubt that leave the margins as they are */ \

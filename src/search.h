@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "habits.h"
 #include "nnue.h"
 #include "params.h"
 #include "policy.h"
@@ -37,6 +38,7 @@ using PieceTo = i16[12][64];
 
 struct Stack {
     Move move{}, excluded{}, killer{};
+    u32 word = 0;  // the move made here, as habits know it
     PieceTo* cont = nullptr;  // continuation history of the move made here
     PieceTo* cont_corr = nullptr;
     int eval = NO_SCORE;
@@ -82,6 +84,8 @@ private:
     bool is_draw(const Position& pos, int ply) const;
     void make(const Position& pos, Position& next, Stack* ss, Move m, int ply);
     bool out_of_time();
+    void dream(const Position& root, Stack* ss, int length);
+    Habits::Context context(const Position& pos, const Stack* ss) const { return {pos.stm(), (ss - 1)->word, (ss - 2)->word, (ss - 3)->word}; }
     void print_info(int depth, int score, const std::vector<std::unique_ptr<Worker>>* team, const char* bound);
 
     Shared& shared;
@@ -101,6 +105,8 @@ private:
     nnue::Accumulator acc[MAX_PLY + 1];
     nnue::Cache cache;
 
+    Habits habits;
+    Rng dream_rng{1};
     i16 main_hist[2][2][2][4096];
     i16 noisy_hist[12][64][7];
     i16 pawn_hist[512][12][64];
