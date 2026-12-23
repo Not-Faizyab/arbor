@@ -178,6 +178,7 @@ void Position::make(Move m, Dirty& d) {
     if (ep != NO_SQ) key ^= KEYS.ep[file_of(ep)], ep = NO_SQ;
     rule50++;
     ply++;
+    since_null++;
 
     if (m.kind() == Move::EP) do_remove(to ^ 8), rule50 = 0;
     else if (board[to] != NO_PIECE) do_remove(to), rule50 = 0;
@@ -213,6 +214,7 @@ void Position::make_null() {
     if (ep != NO_SQ) key ^= KEYS.ep[file_of(ep)], ep = NO_SQ;
     rule50++;
     ply++;
+    since_null = 0;
     stm_ ^= 1;
     key ^= KEYS.side;
     refresh_state();

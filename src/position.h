@@ -26,7 +26,8 @@ struct Position {
     u8 ep;  // only set when an enemy pawn could pseudo-legally capture there
     u8 stm_;
     u16 rule50;
-    u16 ply;  // since the start of the game
+    u16 ply;        // since the start of the game
+    u16 since_null; // plies since the last null move, which no repetition may cross
 
     static const char* const START_FEN;
     static std::optional<Position> from_fen(const std::string& fen);
