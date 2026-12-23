@@ -1,0 +1,6 @@
+/arbor
+/arbor-*
+/build/
+/data/
+*.o
+*.bin.tmp
